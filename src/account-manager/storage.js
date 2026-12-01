@@ -26,23 +26,28 @@ export async function loadAccounts(configPath = ACCOUNT_CONFIG_PATH) {
         const configData = await readFile(configPath, 'utf-8');
         const config = JSON.parse(configData);
 
-        const accounts = (config.accounts || []).map(acc => ({
-            ...acc,
-            lastUsed: acc.lastUsed || null,
-            enabled: acc.enabled !== false, // Default to true if not specified
-            // Reset invalid flag on startup - give accounts a fresh chance
-            // EXCEPT accounts with a verifyUrl — those need user intervention
-            isInvalid: acc.verifyUrl ? (acc.isInvalid || false) : false,
-            invalidReason: acc.verifyUrl ? (acc.invalidReason || null) : null,
-            verifyUrl: acc.verifyUrl || null,
-            modelRateLimits: acc.modelRateLimits || {},
-            // New fields for subscription and quota tracking
-            subscription: acc.subscription || { tier: 'unknown', projectId: null, detectedAt: null },
-            quota: acc.quota || { models: {}, lastChecked: null },
-            // Quota threshold settings (per-account and per-model overrides)
-            quotaThreshold: acc.quotaThreshold,  // undefined means use global
-            modelQuotaThresholds: acc.modelQuotaThresholds || {}
-        }));
+        const accounts = (config.accounts || []).map(acc => {
+            const keepInvalid = Boolean(
+                acc.verifyUrl ||
+                (acc.isInvalid && /banned|terms of service|tos_violation|token revoked/i.test(String(acc.invalidReason || '')))
+            );
+            return {
+                ...acc,
+                lastUsed: acc.lastUsed || null,
+                enabled: acc.enabled !== false, // Default to true if not specified
+                // Reset transient invalid flag on startup, but NEVER resurrect permanently banned/revoked or verifyUrl accounts
+                isInvalid: keepInvalid ? (acc.isInvalid || false) : false,
+                invalidReason: keepInvalid ? (acc.invalidReason || null) : null,
+                verifyUrl: acc.verifyUrl || null,
+                modelRateLimits: acc.modelRateLimits || {},
+                // New fields for subscription and quota tracking
+                subscription: acc.subscription || { tier: 'unknown', projectId: null, detectedAt: null },
+                quota: acc.quota || { models: {}, lastChecked: null },
+                // Quota threshold settings (per-account and per-model overrides)
+                quotaThreshold: acc.quotaThreshold,  // undefined means use global
+                modelQuotaThresholds: acc.modelQuotaThresholds || {}
+            };
+        });
 
         const settings = config.settings || {};
         let activeIndex = config.activeIndex || 0;

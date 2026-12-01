@@ -216,7 +216,15 @@ export function parseError(error) {
     let statusCode = 500;
     let errorMessage = error.message;
 
-    if (error.message.startsWith('Network error:')) {
+    if (
+        error.message.includes('WAF_CONTENT_FILTER:') ||
+        error.message.includes('ACCOUNT_TOS_BANNED:') ||
+        error.message.includes('ACCOUNT_BANNED:')
+    ) {
+        errorType = 'invalid_request_error';
+        statusCode = 400; // Stop client/gateway retries; checked first so numeric substrings in elapsedMs cannot match 401/429
+        errorMessage = error.message;
+    } else if (error.message.startsWith('Network error:')) {
         // Couldn't reach Google at all (#384). Not a quota problem, so don't say it is.
         errorType = 'api_error';
         statusCode = 503;
@@ -371,6 +379,16 @@ app.get('/health', async (req, res) => {
                         models: formattedQuotas
                     };
                 } catch (error) {
+                    if (error?.message?.startsWith('ACCOUNT_BANNED:')) {
+                        const banReason = 'Account banned — Gemini disabled for Terms of Service violation';
+                        accountManager.markInvalid(account.email, banReason);
+                        return {
+                            ...baseInfo,
+                            status: 'banned',
+                            error: banReason,
+                            models: {}
+                        };
+                    }
                     return {
                         ...baseInfo,
                         status: 'error',
@@ -840,8 +858,17 @@ app.post('/v1/messages', async (req, res) => {
             // The validation cache holds one account's model list, and tiers differ:
             // a model any account offers is valid, and routing then picks an
             // account that has it (#420).
-            const valid = accountManager.anyAccountOffers(modelId)
-                || await isValidModel(modelId, validationToken, validationProjectId);
+            let valid;
+            try {
+                valid = accountManager.anyAccountOffers(modelId)
+                    || await isValidModel(modelId, validationToken, validationProjectId);
+            } catch (valErr) {
+                if (valErr?.message?.startsWith('ACCOUNT_BANNED:')) {
+                    accountManager.markInvalid(validationAccount.email, 'Account banned — Gemini disabled for Terms of Service violation');
+                    throw new Error(`ACCOUNT_TOS_BANNED: Account ${validationAccount.email} disabled by upstream ToS enforcement. Aborted without account rotation to protect pool.`);
+                }
+                throw valErr;
+            }
 
             if (!valid) {
                 throw new Error(`invalid_request_error: Invalid model: ${modelId}. Use /v1/models to see available models.`);

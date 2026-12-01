@@ -79,8 +79,13 @@ export async function getTokenForAccount(account, tokenCache, onInvalid, onSave)
         try {
             const tokens = await refreshAccessToken(account.refreshToken);
             token = tokens.accessToken;
-            // Clear invalid flag on success
-            if (account.isInvalid) {
+            // Clear transient invalid flag on success, evaluated live AFTER async refresh
+            // so concurrent ToS bans, revocations, or verifyUrl markings are never wiped
+            const isPermanentInvalid = Boolean(
+                account.verifyUrl ||
+                /banned|terms of service|tos_violation|token revoked/i.test(String(account.invalidReason || ''))
+            );
+            if (account.isInvalid && !isPermanentInvalid) {
                 account.isInvalid = false;
                 account.invalidReason = null;
                 if (onSave) await onSave();
