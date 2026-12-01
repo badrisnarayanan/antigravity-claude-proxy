@@ -52,6 +52,12 @@ const DEFAULT_CONFIG = {
     maxCapacityRetries: 5,         // Max retries for capacity exhaustion
     switchAccountDelayMs: 5000,    // Delay before switching accounts on rate limit
     capacityBackoffTiersMs: [5000, 10000, 20000, 30000, 60000], // Progressive backoff tiers for capacity exhaustion
+    // System instruction cloak mode sent to Cloud Code:
+    //   'strip'   (default) - Antigravity identity sentence only (omits [ignore]...[/ignore] which triggers bare 429)
+    //   'neutral'           - neutral assistant prompt only
+    //   'none'              - omit systemInstruction entirely
+    //   'legacy'            - historical identity + [ignore]...[/ignore] wrapper (opt-in for A/B testing)
+    cloakMode: 'strip',
     modelMapping: {},
     // How often the proxy reloads each account's model list (ms), so models
     // only some tiers offer go to accounts that have them. 0 = only at startup.
