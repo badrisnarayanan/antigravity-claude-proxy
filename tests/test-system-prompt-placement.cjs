@@ -131,6 +131,42 @@ async function runTests() {
         assert(req.contents[1].parts[0].functionResponse, `expected functionResponse, got ${JSON.stringify(req.contents[1].parts[0])}`);
     });
 
+    test('Default cloakMode (strip) omits [ignore] wrapper while keeping Antigravity instruction', () => {
+        const prev = process.env.ANTIGRAVITY_CLOAK_MODE;
+        delete process.env.ANTIGRAVITY_CLOAK_MODE;
+        try {
+            const req = build({ messages: [{ role: 'user', content: 'hi' }] });
+            assert(req.systemInstruction.parts.length === 1, `expected 1 part, got ${req.systemInstruction.parts.length}`);
+            assert(req.systemInstruction.parts[0].text === ANTIGRAVITY_SYSTEM_INSTRUCTION, 'expected Antigravity identity sentence');
+            assert(!systemInstructionText(req).includes('[ignore]'), '[ignore] wrapper must not be sent by default');
+        } finally {
+            if (prev === undefined) delete process.env.ANTIGRAVITY_CLOAK_MODE;
+            else process.env.ANTIGRAVITY_CLOAK_MODE = prev;
+        }
+    });
+
+    test('cloakMode=none omits systemInstruction and unknown values fall back safely to strip', () => {
+        const prev = process.env.ANTIGRAVITY_CLOAK_MODE;
+        try {
+            process.env.ANTIGRAVITY_CLOAK_MODE = 'none';
+            const noneReq = build({ messages: [{ role: 'user', content: 'hi' }] });
+            assert(noneReq.systemInstruction === undefined, 'expected systemInstruction to be omitted for cloakMode=none');
+
+            process.env.ANTIGRAVITY_CLOAK_MODE = 'neutral';
+            const neutralReq = build({ messages: [{ role: 'user', content: 'hi' }] });
+            assert(neutralReq.systemInstruction.parts.length === 1, 'expected 1 part for neutral');
+            assert(!systemInstructionText(neutralReq).includes('Antigravity'), 'neutral preset should not include Antigravity');
+
+            process.env.ANTIGRAVITY_CLOAK_MODE = 'typo_value';
+            const fallbackReq = build({ messages: [{ role: 'user', content: 'hi' }] });
+            assert(fallbackReq.systemInstruction.parts.length === 1, 'unknown cloakMode must fall back to strip (1 part)');
+            assert(!systemInstructionText(fallbackReq).includes('[ignore]'), 'unknown cloakMode must never fall back to legacy');
+        } finally {
+            if (prev === undefined) delete process.env.ANTIGRAVITY_CLOAK_MODE;
+            else process.env.ANTIGRAVITY_CLOAK_MODE = prev;
+        }
+    });
+
     console.log('\n' + '═'.repeat(60));
     console.log(`Tests completed: ${passed} passed, ${failed} failed`);
 
