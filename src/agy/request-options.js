@@ -76,6 +76,15 @@ function loadedToolNames(messages) {
     return names;
 }
 
+/** What the search agent is told about the request's search limits. */
+function searchInstructions({ allowed_domains: allowed, blocked_domains: blocked, max_uses: maxUses }) {
+    const lines = ['Search the web for what the user asks, then answer from the results. Name the pages you used as markdown links.'];
+    if (allowed?.length) lines.push(`Use only pages from these domains: ${allowed.join(', ')}.`);
+    if (blocked?.length) lines.push(`Do not use pages from these domains: ${blocked.join(', ')}.`);
+    if (maxUses > 0) lines.push(`Search at most ${maxUses} time(s).`);
+    return lines;
+}
+
 /** Client tools to offer, and what the prompt has to say about using them. */
 function toolPlan({ tools, tool_choice: choice, messages }) {
     // As with Anthropic's API, a deferred tool is offered once it is referenced.
@@ -89,7 +98,14 @@ function toolPlan({ tools, tool_choice: choice, messages }) {
 
     if (choiceType === 'none') return { tools: [], instructions: [] };
     if (search && (client.length === 0 || forcedTool(choice) === (search.name || 'web_search'))) {
-        throw agyInvalidRequest('Web search is not available with the agy backend. Switch with "acc backend cloudcode" to search the web.');
+        if (config.agy?.webSearch === false) {
+            throw agyInvalidRequest('Web search is switched off for the agy backend (agy.webSearch). Switch with "acc backend cloudcode" to search the web.');
+        }
+        return {
+            tools: [],
+            instructions: searchInstructions(search),
+            webSearch: { allowed: search.allowed_domains || [], blocked: search.blocked_domains || [], maxUses: search.max_uses || 0 }
+        };
     }
     if (client.length < all.length) {
         logger.debug('[Agy] Leaving out server tools, which agy cannot run');
@@ -116,7 +132,7 @@ function outputSchema(request) {
 }
 
 export function planRequest(request) {
-    const { tools, instructions } = toolPlan(request);
+    const { tools, instructions, webSearch = false } = toolPlan(request);
     const schema = outputSchema(request);
     if (schema) {
         instructions.push(`Reply with only a JSON value that matches this JSON Schema, with no code fence and no other text:\n${JSON.stringify(schema)}`);
@@ -125,6 +141,7 @@ export function planRequest(request) {
     return {
         tools,
         instructions,
+        webSearch,
         jsonOutput: Boolean(schema),
         stopSequences: [...new Set(stopSequences)],
         includeThinking: Boolean(request.thinking) && request.thinking.type !== 'disabled',

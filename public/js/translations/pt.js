@@ -428,7 +428,7 @@ window.translations.pt = {
     backendDesc: "Quem responde às solicitações do Claude Code. A troca vale na hora; respostas em andamento terminam antes.",
     backendCloudCode: "Cloud Code",
     backendAgy: "Antigravity CLI (agy)",
-    backendAgyNote: "Os nomes de modelos Claude vão para o modelo padrão abaixo. A busca na web e o conjunto de contas são do Cloud Code.",
+    backendAgyNote: "Os nomes de modelos Claude vão para o modelo padrão abaixo. O conjunto de contas é do Cloud Code.",
     backendSwitched: "Backend alterado",
     backendSwitchFailed: "Não foi possível alterar o backend",
     backendLoadFailed: "Não foi possível carregar o status do backend",

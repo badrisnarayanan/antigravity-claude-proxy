@@ -49,6 +49,11 @@ if (args.includes('/usage')) {
 }
 
 if (args.includes('models')) {
+    journal('models');
+    if (fs.existsSync(path.join(state, 'models-fail'))) {
+        console.error('Error: could not reach the model service.');
+        process.exit(1);
+    }
     if (signedOut()) {
         console.error('Error: Please sign in to view available models.');
         process.exit(1);
@@ -317,6 +322,16 @@ function serveAcp() {
                 await sleep(50);
                 process.exit(3);
                 break;
+            case 'search':
+                update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 's1', name: 'search_web', kind: 'search', status: 'in_progress', args: { query: 'latest node version', domain: 'nodejs.org' } });
+                update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 's1', name: 'search_web', kind: 'search', status: 'completed' });
+                text('Node is at v26. Source: [Node.js](https://nodejs.org/) and ');
+                text('https://nodejs.org/en/about/releases, see also https://example.com/a.');
+                return finish();
+            case 'search-twice':
+                for (const id of ['s1', 's2']) update(sessionId, { sessionUpdate: 'tool_call', toolCallId: id, name: 'search_web', kind: 'search', status: 'in_progress', args: { query: `query ${id}` } });
+                text('Answer without links.');
+                return finish();
             case 'stop-word':
                 text('one two ST');
                 text('OP three');

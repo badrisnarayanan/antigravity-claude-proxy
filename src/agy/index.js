@@ -7,7 +7,9 @@ import { logger } from '../utils/logger.js';
 import { Conversation, Conversations } from './conversations.js';
 import { agyInvalidRequest, AgyError } from './errors.js';
 import { WorkerPool } from './pool.js';
-import { continuationKey, followUpPrompt, mcpResultContent, newSessionPrompt, splitToolResults } from './prompt-builder.js';
+import {
+    catchUpPrompt, continuationState, followUpPrompt, mcpResultContent, newSessionPrompt, splitToolResults
+} from './prompt-builder.js';
 import { AnthropicReply, collectMessage, requestTokens } from './reply.js';
 import { ReplyStream } from './reply-stream.js';
 import { closestEffort, modelFor, planRequest } from './request-options.js';
@@ -97,12 +99,12 @@ async function route(request, tools, signal) {
             return { conversation: waiting, prompt: [{ type: 'text', text: note }, ...followUpPrompt(messages)] };
         }
     } else {
-        const key = continuationKey(system, messages);
-        const earlier = conversations.takeByKey(key);
-        if (key && !earlier) logger.debug('[Agy] No session holds this conversation; replaying its history');
-        if (earlier && pool.tryLease(earlier.worker)) {
-            return { conversation: earlier, prompt: followUpPrompt(messages) };
+        const found = conversations.takeContinuation(continuationState(system, messages));
+        if (found && pool.tryLease(found.conversation.worker)) {
+            const prompt = found.from === null ? followUpPrompt(messages) : catchUpPrompt(messages, found.from);
+            return { conversation: found.conversation, prompt };
         }
+        if (found) conversations.restore(found.conversation);
     }
     const conversation = await openConversation(signal);
     logger.debug(`[Agy] New conversation for ${messages.length} message(s)`);
@@ -128,6 +130,39 @@ function answerToolCalls(turn, results, extra) {
 }
 
 /**
+ * A web search request: one new session on the search agent, never kept. agy
+ * runs the search; the reply lists it as a server tool call, as Anthropic's API does.
+ */
+async function* searchReply(request, plan, signal) {
+    pool.syncAccount();
+    const worker = await pool.lease(signal, 'search');
+    let turn;
+    let conversation;
+    try {
+        const { sessionId, configOptions } = await worker.newSession();
+        conversation = new Conversation(worker, sessionId);
+        conversation.settings.configOptions = configOptions;
+        await configure(conversation, request, plan);
+        signal?.throwIfAborted();
+        const prompt = [...newSessionPrompt(request.messages, request.system), ...plan.instructions.map(text => ({ type: 'text', text }))];
+        const stepBefore = lastStepIndex(worker.paths.home, sessionId);
+        turn = worker.startTurn(sessionId, prompt);
+        turn.stepBefore = stepBefore;
+    } catch (error) {
+        pool.unreserve(worker);
+        throw error;
+    }
+    const reply = new AnthropicReply({
+        model: replyModel(conversation, request.model),
+        includeThinking: plan.includeThinking,
+        stopSequences: plan.stopSequences,
+        inputTokens: requestTokens(request)
+    });
+    const stream = new ReplyStream({ request, plan, realName: new Map(), reply, conversation, conversations, signal });
+    yield* stream.events(turn);
+}
+
+/**
  * @param {Object} request - Anthropic Messages request
  * @param {{ signal?: AbortSignal }} [options] - Aborted when the client leaves
  * @yields {Object} Anthropic stream events
@@ -141,6 +176,10 @@ export async function* sendMessageStream(request, { signal } = {}) {
         return;
     }
     const plan = planRequest(request);
+    if (plan.webSearch) {
+        yield* searchReply(request, plan, signal);
+        return;
+    }
     const tools = toMcpTools(plan.tools);
     pool.syncAccount();
     const target = await route(request, tools, signal);

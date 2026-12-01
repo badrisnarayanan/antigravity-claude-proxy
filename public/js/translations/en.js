@@ -484,7 +484,7 @@ window.translations.en = {
     backendDesc: "What answers Claude Code's requests. Switching takes effect at once; running replies finish first.",
     backendCloudCode: "Cloud Code",
     backendAgy: "Antigravity CLI (agy)",
-    backendAgyNote: "Claude model names go to the default model below. Web search and the account pool belong to Cloud Code.",
+    backendAgyNote: "Claude model names go to the default model below. The account pool belongs to Cloud Code.",
     backendSwitched: "Backend switched",
     backendSwitchFailed: "Could not change the backend",
     backendLoadFailed: "Could not load the backend status",

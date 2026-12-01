@@ -474,7 +474,7 @@ window.translations.tr = {
     backendDesc: "Claude Code isteklerini yanıtlayan sistem. Değişiklik hemen geçerli olur; süren yanıtlar önce tamamlanır.",
     backendCloudCode: "Cloud Code",
     backendAgy: "Antigravity CLI (agy)",
-    backendAgyNote: "Claude model adları aşağıdaki varsayılan modele gider. Web araması ve hesap havuzu Cloud Code'a aittir.",
+    backendAgyNote: "Claude model adları aşağıdaki varsayılan modele gider. Hesap havuzu Cloud Code'a aittir.",
     backendSwitched: "Arka uç değiştirildi",
     backendSwitchFailed: "Arka uç değiştirilemedi",
     backendLoadFailed: "Arka uç durumu yüklenemedi",

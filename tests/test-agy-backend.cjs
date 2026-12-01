@@ -201,6 +201,85 @@ async function runTests() {
         assert(prompt === 'again SCENARIO:session', `prompt: ${prompt}`);
     });
 
+    const promptsAfter = (mark) => entries(mark, 'prompt');
+    const say = (...turns) => turns.flatMap(([role, text]) => ({ role, content: text }));
+    const chat = async (messages, extra = {}) => agy.sendMessage(request('', { messages, ...extra }));
+
+    await test('what Claude Code rewrites does not lose the session: reminders, cleared tool results, dropped thinking', async () => {
+        const first = request('SCENARIO:tool', { tools: TOOLS });
+        const reply = await agy.sendMessage(first);
+        const use = toolUses(reply)[0];
+        const afterTool = next(first, reply, [resultFor(use, 'FILE BODY')]);
+        const answer = await agy.sendMessage(afterTool);
+        const session = journal().filter(e => e.event === 'prompt').at(-1).sessionId;
+        // The next request, as Claude Code rewrites it.
+        const messages = [
+            { role: 'user', content: [{ type: 'text', text: first.messages[0].content }, { type: 'text', text: '<system-reminder>today is Tuesday</system-reminder>' }] },
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'dropped' }, ...reply.content] },
+            { role: 'user', content: [{ type: 'tool_result', tool_use_id: use.id, content: '[Old tool result content cleared]' }] },
+            { role: 'assistant', content: [{ type: 'text', text: textOf(answer) }] },
+            { role: 'user', content: 'and now SCENARIO:session' }
+        ];
+        const mark = journal().length;
+        await agy.sendMessage({ ...first, messages });
+        const [prompt] = promptsAfter(mark);
+        assert(prompt.sessionId === session, 'a new session was started');
+        assert(prompt.blocks.map(b => b.text).join('') === 'and now SCENARIO:session', JSON.stringify(prompt.blocks));
+    });
+
+    await test('turns the session missed are sent as a transcript with the new message', async () => {
+        const first = request('SCENARIO:session');
+        const one = await agy.sendMessage(first);
+        const session = journal().filter(e => e.event === 'prompt').at(-1).sessionId;
+        const mark = journal().length;
+        const messages = [...first.messages, { role: 'assistant', content: textOf(one) },
+            { role: 'user', content: 'asked elsewhere' }, { role: 'assistant', content: 'answered elsewhere' },
+            { role: 'user', content: 'back here SCENARIO:session' }];
+        await agy.sendMessage({ ...first, messages });
+        const [prompt] = promptsAfter(mark);
+        const sent = prompt.blocks.map(b => b.text).join('\n');
+        assert(prompt.sessionId === session, 'a new session was started');
+        assert(sent.includes('asked elsewhere') && sent.includes('answered elsewhere') && /new message:\nback here/.test(sent), sent);
+    });
+
+    await test('conversations that start the same stay apart once they differ', async () => {
+        const start = request('SCENARIO:hello same start');
+        const answer = 'Hello world';
+        const a1 = await agy.sendMessage(start);
+        const sessionA = journal().filter(e => e.event === 'prompt').at(-1).sessionId;
+        await agy.sendMessage(start);
+        const sessionB = journal().filter(e => e.event === 'prompt').at(-1).sessionId;
+        assert(sessionA !== sessionB, 'two sessions');
+        const base = [...start.messages, { role: 'assistant', content: answer }];
+        let mark = journal().length;
+        await chat([...base, { role: 'user', content: 'SCENARIO:hello only A' }]);
+        const sessionOfFirst = promptsAfter(mark)[0].sessionId;
+        // The other conversation must reach the other session, then each its own.
+        mark = journal().length;
+        await chat([...base, { role: 'user', content: 'SCENARIO:hello only B' }]);
+        const sessionOfSecond = promptsAfter(mark)[0].sessionId;
+        assert(new Set([sessionOfFirst, sessionOfSecond]).size === 2, 'the same session served both');
+        assert([sessionA, sessionB].includes(sessionOfFirst) && [sessionA, sessionB].includes(sessionOfSecond), 'new sessions were started');
+        mark = journal().length;
+        await chat([...base, { role: 'user', content: 'SCENARIO:hello only A' }, { role: 'assistant', content: answer }, { role: 'user', content: 'SCENARIO:hello more A' }]);
+        assert(promptsAfter(mark)[0].sessionId === sessionOfFirst, 'A went to another conversation\'s session');
+        assert(a1.stop_reason === 'end_turn', 'ok');
+    });
+
+    await test('an edited earlier message still finds the session by its last reply', async () => {
+        const first = request('SCENARIO:session');
+        const one = await agy.sendMessage(first);
+        const sessionId = journal().filter(e => e.event === 'prompt').at(-1).sessionId;
+        const history = [...first.messages, { role: 'assistant', content: textOf(one) }, { role: 'user', content: 'second SCENARIO:session' }];
+        const two = await chat(history);
+        const edited = [...first.messages, { role: 'assistant', content: textOf(one) }, { role: 'user', content: 'second, reworded SCENARIO:session' },
+            { role: 'assistant', content: textOf(two) }, { role: 'user', content: 'third SCENARIO:session' }];
+        const mark = journal().length;
+        await chat(edited);
+        const [prompt] = promptsAfter(mark);
+        assert(prompt.sessionId === sessionId && prompt.blocks[0].text === 'third SCENARIO:session', JSON.stringify(prompt));
+    });
+
     await test('an edited history starts a new session with a transcript', async () => {
         const first = request('SCENARIO:session');
         const reply = await agy.sendMessage(first);
@@ -473,12 +552,90 @@ async function runTests() {
         assert(message.stop_reason === 'max_tokens', message.stop_reason);
     });
 
-    await test('web search is refused clearly; other server tools are left out', async () => {
-        const search = { type: 'web_search_20250305', name: 'web_search' };
-        const error = await failure(agy.sendMessage(request('search', { tools: [search] })));
-        assert(error.anthropic.statusCode === 400 && /Web search/.test(error.message), error.message);
+    const search = { type: 'web_search_20250305', name: 'web_search' };
+
+    await test('a web search is answered by agy\'s own search and listed as a server tool call', async () => {
+        const mark = journal().length;
+        const message = await agy.sendMessage(request('SCENARIO:search', {
+            system: 'You are an assistant for performing a web search tool use',
+            tools: [{ ...search, max_uses: 3, allowed_domains: ['nodejs.org'], blocked_domains: ['example.org'] }]
+        }));
+        const types = message.content.map(b => b.type);
+        assert(JSON.stringify(types) === '["server_tool_use","web_search_tool_result","text"]', types.join(','));
+        const [use, result, answer] = message.content;
+        assert(use.name === 'web_search' && use.input.query === 'latest node version', JSON.stringify(use));
+        assert(result.tool_use_id === use.id, 'result belongs to the call');
+        const urls = result.content.map(r => r.url);
+        assert(JSON.stringify(urls) === '["https://nodejs.org/","https://nodejs.org/en/about/releases"]', urls.join(' '));
+        assert(result.content[0].title === 'Node.js' && result.content[1].title === 'nodejs.org', JSON.stringify(result.content.slice(0, 2)));
+        assert(answer.text.includes('Node is at v26'), answer.text);
+        assert(message.stop_reason === 'end_turn' && message.usage.server_tool_use.web_search_requests === 1, JSON.stringify(message.usage));
+        const [prompt] = entries(mark, 'prompt');
+        const sent = prompt.blocks.map(b => b.text).join('\n');
+        assert(/only pages from these domains: nodejs.org/.test(sent) && /not use pages from these domains: example.org/.test(sent) && /at most 3/.test(sent), sent);
+        const start = since(mark).find(e => e.event === 'start');
+        assert(start.args.includes('client-search'), `search agent: ${start.args}`);
+    });
+
+    await test('pages outside the allowed domains, or in the blocked ones, are dropped', async () => {
+        const { domainAllowed } = await import('../src/agy/search-results.js');
+        assert(domainAllowed('https://docs.nodejs.org/a', { allowed: ['nodejs.org'] }), 'subdomain of an allowed domain');
+        assert(!domainAllowed('https://example.com/a', { allowed: ['nodejs.org'] }), 'outside the allowed list');
+        assert(!domainAllowed('https://www.example.org/a', { blocked: ['example.org'] }), 'blocked');
+        assert(!domainAllowed('https://notnodejs.org/', { allowed: ['nodejs.org'] }), 'a longer name is not a subdomain');
+        assert(domainAllowed('https://example.com/a'), 'no limits');
+    });
+
+    await test('Google\'s search redirect links are replaced by the pages they lead to', async () => {
+        const { resolvedPages } = await import('../src/agy/search-results.js');
+        const answer = 'See [a](https://example.com/page) and https://example.com/page.';
+        const same = await resolvedPages(answer);
+        assert(same.text === answer && same.results.length === 1 && same.results[0].url === 'https://example.com/page', JSON.stringify(same));
+        const redirect = 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/NOT-REAL';
+        const unresolved = await resolvedPages(`[x](${redirect})`);
+        assert(unresolved.results[0].url === redirect && unresolved.text === `[x](${redirect})`, 'unresolvable links are kept');
+    });
+
+    await test('web search streams its blocks in order', async () => {
+        const events = await collect(agy.sendMessageStream(request('SCENARIO:search', { tools: [search], stream: true })));
+        const blocks = events.filter(e => e.type === 'content_block_start').map(e => e.content_block.type);
+        assert(JSON.stringify(blocks) === '["server_tool_use","web_search_tool_result","text"]', blocks.join(','));
+        assert(events.at(-2).usage.server_tool_use.web_search_requests === 1, JSON.stringify(events.at(-2).usage));
+    });
+
+    await test('several searches are listed, with the pages on the first', async () => {
+        const message = await agy.sendMessage(request('SCENARIO:search-twice', { tools: [search] }));
+        assert(message.content.filter(b => b.type === 'server_tool_use').length === 2, JSON.stringify(message.content));
+        assert(message.usage.server_tool_use.web_search_requests === 2, JSON.stringify(message.usage));
+        assert(message.content.filter(b => b.type === 'web_search_tool_result').every(b => b.content.length === 0), 'no links in the answer');
+    });
+
+    await test('searching uses its own process and never the chat agent\'s tools', async () => {
+        const mark = journal().length;
+        await agy.sendMessage(request('SCENARIO:search', { tools: [search] }));
+        await agy.sendMessage(request('SCENARIO:hello'));
+        const agents = entries(mark, 'start').map(e => e.args[e.args.indexOf('--agent') + 1]);
+        assert(agents.every(agent => ['client-search', 'claude-code-proxy'].includes(agent)), agents.join(','));
+        const agentFile = fs.readFileSync(path.join(AGY_HOME, 'proxy', 'workspace', '.agents', 'agents', 'client-search', 'agent.md'), 'utf8');
+        assert(/^tools: \[search_web\]$/m.test(agentFile), agentFile);
+    });
+
+    await test('a forced search wins over client tools; otherwise server tools are left out', async () => {
+        const forced = await agy.sendMessage(request('SCENARIO:search', { tools: [...TOOLS, search], tool_choice: { type: 'tool', name: 'web_search' } }));
+        assert(forced.content[0].type === 'server_tool_use', JSON.stringify(forced.content));
         const message = await agy.sendMessage(request('SCENARIO:hello', { tools: [...TOOLS, search] }));
         assert(textOf(message) === 'Hello world', 'mixed tools work');
+    });
+
+    await test('web search can be switched off', async () => {
+        const { config } = await import('../src/config.js');
+        config.agy.webSearch = false;
+        try {
+            const error = await failure(agy.sendMessage(request('search', { tools: [search] })));
+            assert(error.anthropic.statusCode === 400 && /switched off/.test(error.message), error.message);
+        } finally {
+            config.agy.webSearch = true;
+        }
     });
 
     await test('an empty or missing message list is a 400', async () => {
@@ -644,6 +801,57 @@ async function runTests() {
     await test('models are listed in the /v1/models format', async () => {
         const list = await account.listModels();
         assert(list.object === 'list' && list.data[0].id === 'gemini-4-hydrogen-low', JSON.stringify(list));
+    });
+
+    await test('the last model list that worked is kept while agy models fails', async () => {
+        const { config } = await import('../src/config.js');
+        const failFile = path.join(STATE, 'models-fail');
+        config.agy.modelsCacheSeconds = 0.01;
+        try {
+            await sleep(30);
+            const good = (await account.getModelChoice()).models.map(m => m.id);
+            assert(good.length > 0, 'a list to start from');
+            fs.writeFileSync(failFile, '');
+            await sleep(30);
+            const mark = journal().length;
+            const kept = await account.getModelChoice();
+            assert(kept.stale === true && JSON.stringify(kept.models.map(m => m.id)) === JSON.stringify(good), JSON.stringify(kept.models));
+            const again = await account.getModelChoice();
+            assert(again.stale === true, 'still the last list');
+            assert(entries(mark, 'models').length === 1, `retried ${entries(mark, 'models').length} times within a minute`);
+            assert((await account.listModels()).data.length === good.length, '/v1/models keeps answering');
+            fs.rmSync(failFile);
+        } finally {
+            fs.rmSync(failFile, { force: true });
+            config.agy.modelsCacheSeconds = 600;
+        }
+    });
+
+    await test('without an earlier list, a failing agy models is an error; a sign-in problem always is', async () => {
+        const { config } = await import('../src/config.js');
+        const { markAccountChanged } = await import('../src/agy/binary.js');
+        fs.writeFileSync(path.join(STATE, 'models-fail'), '');
+        markAccountChanged();
+        try {
+            const error = await failure(account.listModels());
+            assert(/could not list the models/.test(error.message), error.message);
+        } finally {
+            fs.rmSync(path.join(STATE, 'models-fail'));
+        }
+        // With a list in hand, being signed out must still show.
+        markAccountChanged();
+        await account.listModels();
+        config.agy.modelsCacheSeconds = 0.01;
+        fs.writeFileSync(path.join(STATE, 'signed-out'), '');
+        try {
+            await sleep(30);
+            const error = await failure(account.listModels());
+            assert(/acc agy login/.test(error.message), error.message);
+        } finally {
+            fs.rmSync(path.join(STATE, 'signed-out'));
+            config.agy.modelsCacheSeconds = 600;
+            markAccountChanged();
+        }
     });
 
     await test('the quota comes from agy\'s /usage command', async () => {

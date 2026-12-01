@@ -315,7 +315,7 @@ acc backend agy
 acc agy login
 ```
 
-In the dashboard, use the **Cloud Code / agy** switch in the top bar and sign in on the **Accounts** page. Switch back with `acc backend cloudcode`. The pages then show the agy account, its quota and its models, and **Settings > Claude CLI** offers an agy preset. Read [agy Backend](docs/agy-backend.md) first: it has no web search, and it adds to the risk of a ban.
+In the dashboard, use the **Cloud Code / agy** switch in the top bar and sign in on the **Accounts** page. Switch back with `acc backend cloudcode`. The pages then show the agy account, its quota and its models, and **Settings > Claude CLI** offers an agy preset. Read [agy Backend](docs/agy-backend.md) first: it adds to the risk of a ban and has limits of its own.
 
 ---
 

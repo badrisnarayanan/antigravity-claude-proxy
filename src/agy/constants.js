@@ -17,9 +17,13 @@ export const AGY_TOOL_SERVER_PORT = 9;
 export const MAX_TOOL_NAME_LENGTH = 64 - AGY_TOOL_PREFIX.length;
 
 export const AGY_AGENT_NAME = 'claude-code-proxy';
+/** The agent for web search requests; its only tool is agy's own search. */
+export const AGY_SEARCH_AGENT_NAME = 'client-search';
 
 /** agy processes kept at once; each serves one reply at a time. */
 export const AGY_MAX_PROCESSES = config.agy?.maxProcesses || 4;
+/** Search processes kept at once, besides the chat ones. */
+export const AGY_MAX_SEARCH_PROCESSES = 2;
 /** Longest silence from agy within a turn before the request fails. */
 export const AGY_RESPONSE_TIMEOUT_MS = (config.agy?.responseTimeoutSeconds || 300) * 1000;
 /** How long agy may wait for one tool result (its own default is 3 minutes). */

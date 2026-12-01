@@ -489,7 +489,7 @@ window.translations.zh = {
     backendDesc: "由谁响应 Claude Code 的请求。切换立即生效，正在进行的回复会先完成。",
     backendCloudCode: "Cloud Code",
     backendAgy: "Antigravity CLI (agy)",
-    backendAgyNote: "Claude 模型名称会使用下方的默认模型。网页搜索和账号池属于 Cloud Code。",
+    backendAgyNote: "Claude 模型名称会使用下方的默认模型。账号池属于 Cloud Code。",
     backendSwitched: "后端已切换",
     backendSwitchFailed: "无法切换后端",
     backendLoadFailed: "无法加载后端状态",

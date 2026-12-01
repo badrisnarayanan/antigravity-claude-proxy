@@ -145,6 +145,34 @@ export function followUpPrompt(messages) {
     return parts.done();
 }
 
+/** The earlier turns as a transcript. */
+function addHistory(parts, history, intro) {
+    if (history.length === 0) return;
+    parts.text(`${intro}\n<conversation_history>`);
+    for (const message of history) {
+        parts.text(`<message role="${message.role}">`);
+        addContent(parts, promptBlocks(message));
+        parts.text('</message>');
+    }
+    parts.text('</conversation_history>');
+}
+
+/**
+ * Prompt for a session that has seen the first `from` messages. Turns it missed
+ * (the conversation went on elsewhere) come as a transcript, then the new message.
+ */
+export function catchUpPrompt(messages, from) {
+    const rest = messages.slice(from);
+    const parts = new PromptParts();
+    const missed = lastAssistantIndex(rest) + 1;
+    addHistory(parts, rest.slice(0, missed), 'The conversation went on while this session was idle. These turns happened since your last reply:');
+    const latest = rest.slice(missed).flatMap(promptBlocks);
+    if (missed > 0 && latest.length) parts.text('The user\'s new message:');
+    addContent(parts, latest);
+    if (parts.blocks.length === 0) parts.text('Continue.');
+    return parts.done();
+}
+
 /**
  * Prompt for a new session: the system prompt, earlier turns as a transcript,
  * then the new message.
@@ -166,15 +194,7 @@ export function newSessionPrompt(messages, system) {
 
     // Tool results belong with their calls, so they stay inside the transcript.
     const history = toolResultsOnly ? messages : messages.slice(0, historyEnd);
-    if (history.length > 0) {
-        parts.text('This conversation started before this session. Its history so far:\n<conversation_history>');
-        for (const message of history) {
-            parts.text(`<message role="${message.role}">`);
-            addContent(parts, promptBlocks(message));
-            parts.text('</message>');
-        }
-        parts.text('</conversation_history>');
-    }
+    addHistory(parts, history, 'This conversation started before this session. Its history so far:');
 
     if (prefill) {
         parts.text('Continue the last assistant message exactly where it stops. Do not repeat what it already says.');
@@ -238,4 +258,37 @@ export function continuationKey(system, messages) {
     const blocks = blocksOf(messages[last]);
     if (blocks.some(b => b.type === 'tool_use')) return null;
     return textTurnKey(system, messages, textOf(blocks));
+}
+
+// Claude Code adds reminders to messages, clears old tool results and drops
+// thinking, so a message is compared by what the user and model said.
+const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+function fingerprint(message) {
+    const blocks = blocksOf(message);
+    const text = textOf(blocks).replace(REMINDER, '').trim();
+    const items = text ? [`text:${text}`] : [];
+    for (const block of blocks) {
+        if (block.type === 'tool_use' || block.type === 'server_tool_use') items.push(`call:${block.id}`);
+        else if (block.type === 'tool_result') items.push(`result:${block.tool_use_id}`);
+        else if (block.type === 'image' || block.type === 'document') items.push(block.type);
+    }
+    return hash(message.role, items);
+}
+
+const systemKey = (system) => hash(systemText(system));
+
+/** What identifies the conversation a request belongs to. */
+export function continuationState(system, messages) {
+    return { systemKey: systemKey(system), hashes: messages.map(fingerprint), key: continuationKey(system, messages) };
+}
+
+/** What a session has seen once it has answered `messages` with `replyText`. */
+export function rememberedState(system, messages, replyText) {
+    const reply = fingerprint({ role: 'assistant', content: [{ type: 'text', text: replyText }] });
+    return {
+        systemKey: systemKey(system),
+        key: textTurnKey(system, messages, replyText),
+        seen: [...messages.map(fingerprint), reply]
+    };
 }

@@ -6,7 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { AGY_AGENT_NAME, AGY_TOOL_SERVER, AGY_TOOL_TIMEOUT_SECONDS } from './constants.js';
+import { AGY_AGENT_NAME, AGY_SEARCH_AGENT_NAME, AGY_TOOL_SERVER, AGY_TOOL_TIMEOUT_SECONDS } from './constants.js';
 
 const KEEP_LOGS_MS = 24 * 60 * 60 * 1000;
 const SHIM_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'mcp-shim.js');
@@ -22,6 +22,19 @@ inheritCustomizations: false
 excludeDefaultComponents: true
 ---
 You are the model behind a coding client. Work only through the tools of the ${AGY_TOOL_SERVER} server, which the client runs for you, and follow the client's instructions.
+`;
+
+const SEARCH_AGENT_DEFINITION = `---
+name: ${AGY_SEARCH_AGENT_NAME}
+description: Answers by searching the web
+mainAgent: true
+subagent: false
+tools: [search_web]
+inheritMcp: false
+inheritCustomizations: false
+excludeDefaultComponents: true
+---
+Answer with the web search tool: search, then answer from what you find. Name the pages you used as markdown links.
 `;
 
 function writeIfChanged(file, content) {
@@ -69,6 +82,7 @@ export function prepareWorkspace(home) {
     fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
 
     writeIfChanged(path.join(cwd, '.agents', 'agents', AGY_AGENT_NAME, 'agent.md'), AGENT_DEFINITION);
+    writeIfChanged(path.join(cwd, '.agents', 'agents', AGY_SEARCH_AGENT_NAME, 'agent.md'), SEARCH_AGENT_DEFINITION);
     registerToolServer(home);
     removeOldLogs(logDir);
     return { cwd, logDir };

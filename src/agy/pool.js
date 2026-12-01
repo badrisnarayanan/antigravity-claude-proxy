@@ -6,7 +6,8 @@ import { execFile } from 'child_process';
 import { logger } from '../utils/logger.js';
 import { accountStamp, agyEnv, findAgyBinary, getAgyHome, getAgyVersion } from './binary.js';
 import {
-    AGY_IDLE_PROCESS_MS, AGY_MAX_PROCESSES, AGY_MAX_SESSIONS_PER_PROCESS, AGY_MIN_VERSION, AGY_START_TIMEOUT_MS
+    AGY_IDLE_PROCESS_MS, AGY_MAX_PROCESSES, AGY_MAX_SEARCH_PROCESSES, AGY_MAX_SESSIONS_PER_PROCESS, AGY_MIN_VERSION,
+    AGY_START_TIMEOUT_MS
 } from './constants.js';
 import { agyNotInstalledError, agyOverloadedError, classifyAgyFailure } from './errors.js';
 import { AgyWorker } from './worker.js';
@@ -78,15 +79,15 @@ export class WorkerPool {
         for (const wake of this.waiters) wake();
     }
 
-    async #start() {
-        const worker = { starting: true };
+    async #start(kind) {
+        const worker = { starting: true, kind };
         // Hold the place while starting, so concurrent requests count it.
         this.workers.add(worker);
         let started;
         try {
             const binary = await this.#binary();
             const home = getAgyHome();
-            started = new AgyWorker({ binary, home, ...prepareWorkspace(home) }, w => this.#changed(w));
+            started = new AgyWorker({ binary, home, ...prepareWorkspace(home) }, w => this.#changed(w), kind);
             started.reserved = true;
             await started.start();
             this.#pruneConversations(binary, home);
@@ -103,8 +104,8 @@ export class WorkerPool {
         return started;
     }
 
-    #isFree(worker) {
-        return !worker.starting && !worker.dead && !worker.busy && !worker.reserved && !worker.retiring;
+    #isFree(worker, kind = 'chat') {
+        return !worker.starting && !worker.dead && !worker.busy && !worker.reserved && !worker.retiring && worker.kind === kind;
     }
 
     /** Take a particular process if it is free. */
@@ -118,20 +119,23 @@ export class WorkerPool {
      * Reserve a free process, starting one or waiting when none is free. The
      * caller starts a turn on it or hands it back with `unreserve`.
      * @param {AbortSignal} [signal]
+     * @param {'chat'|'search'} [kind]
      */
-    async lease(signal) {
+    async lease(signal, kind = 'chat') {
         const deadline = Date.now() + LEASE_TIMEOUT_MS;
         for (;;) {
             signal?.throwIfAborted();
-            const free = [...this.workers].find(worker => this.#isFree(worker));
+            const free = [...this.workers].find(worker => this.#isFree(worker, kind));
             if (free) {
                 free.reserved = true;
                 return free;
             }
-            if (this.workers.size < AGY_MAX_PROCESSES) return this.#start();
-            if (await this.reclaim()) continue;
+            const limit = kind === 'search' ? AGY_MAX_SEARCH_PROCESSES : AGY_MAX_PROCESSES;
+            if ([...this.workers].filter(worker => worker.kind === kind).length < limit) return this.#start(kind);
+            // Only a chat turn waiting for its client can be paused for room.
+            if (kind === 'chat' && await this.reclaim()) continue;
             if (Date.now() >= deadline) {
-                throw agyOverloadedError(`All ${AGY_MAX_PROCESSES} agy processes are busy. Try again shortly.`);
+                throw agyOverloadedError(`All ${limit} agy ${kind} processes are busy. Try again shortly.`);
             }
             await this.#nextChange(deadline - Date.now(), signal);
         }
@@ -158,7 +162,7 @@ export class WorkerPool {
 
     #reap() {
         for (const worker of this.workers) {
-            if (this.#isFree(worker) && Date.now() - worker.idleSince > AGY_IDLE_PROCESS_MS) {
+            if (this.#isFree(worker, worker.kind) && Date.now() - worker.idleSince > AGY_IDLE_PROCESS_MS) {
                 logger.debug(`[Agy] Closing idle process ${worker.id}`);
                 worker.close();
             }

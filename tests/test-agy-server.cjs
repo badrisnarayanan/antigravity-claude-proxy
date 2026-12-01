@@ -189,8 +189,15 @@ async function runTests() {
     await test('invalid requests are 400s', async () => {
         const noMessages = await api('/v1/messages', { method: 'POST', body: { model: 'claude-opus-5-5' } });
         assert(noMessages.status === 400, `${noMessages.status} ${noMessages.text}`);
-        const search = await message('x', { tools: [{ type: 'web_search_20250305', name: 'web_search' }] });
-        assert(search.status === 400 && /Web search/.test(search.json.error.message), search.text);
+    });
+
+    await test('a web search over HTTP returns the server tool blocks', async () => {
+        const tools = [{ type: 'web_search_20250305', name: 'web_search' }];
+        const streamed = await message('SCENARIO:search', { tools, stream: true });
+        const blocks = events(streamed.text).filter(e => e.type === 'content_block_start').map(e => e.content_block.type);
+        assert(JSON.stringify(blocks) === '["server_tool_use","web_search_tool_result","text"]', `${blocks} ${streamed.text.slice(0, 300)}`);
+        const plain = await message('SCENARIO:search', { tools });
+        assert(plain.json.content[1].content.length === 3, plain.text);
     });
 
     await test('closing the connection cancels the agy turn', async () => {

@@ -12,7 +12,7 @@ import { getPackageVersion } from '../utils/helpers.js';
 import { AcpClient } from './acp-client.js';
 import { agyEnv } from './binary.js';
 import {
-    AGY_AGENT_NAME, AGY_CANCEL_TIMEOUT_MS, AGY_START_TIMEOUT_MS, AGY_TOOL_PREFIX, AGY_TOOL_SERVER_PORT
+    AGY_AGENT_NAME, AGY_CANCEL_TIMEOUT_MS, AGY_SEARCH_AGENT_NAME, AGY_START_TIMEOUT_MS, AGY_TOOL_PREFIX, AGY_TOOL_SERVER_PORT
 } from './constants.js';
 import { classifyAgyFailure } from './errors.js';
 import { watchAgyLog } from './log-watch.js';
@@ -27,10 +27,12 @@ export class AgyWorker {
     /**
      * @param {{ binary: string, home: string, cwd: string, logDir: string }} paths
      * @param {(worker: AgyWorker) => void} onChange - A turn ended or the process died
+     * @param {'chat'|'search'} [kind] - 'search' runs the agent whose only tool is web search
      */
-    constructor(paths, onChange) {
+    constructor(paths, onChange, kind = 'chat') {
         this.paths = paths;
         this.onChange = onChange;
+        this.kind = kind;
         this.id = ++workerCount;
         this.turn = null;
         this.dead = false;
@@ -39,7 +41,7 @@ export class AgyWorker {
         this.reserved = false;
         this.retiring = false;
         this.idleSince = Date.now();
-        this.logFile = path.join(paths.logDir, `agy-${process.pid}-${this.id}.log`);
+        this.logFile = path.join(paths.logDir, `agy-${process.pid}-${this.id}${kind === 'search' ? '-search' : ''}.log`);
         this.peer = new McpPeer({
             onCall: call => this.#onToolCall(call),
             onCancelled: id => this.turn?.push({ type: 'tool_cancelled', id })
@@ -51,7 +53,7 @@ export class AgyWorker {
         fs.rmSync(this.logFile, { force: true });
         const child = spawn(this.paths.binary, [
             'acp',
-            '--agent', AGY_AGENT_NAME,
+            '--agent', this.kind === 'search' ? AGY_SEARCH_AGENT_NAME : AGY_AGENT_NAME,
             '--ide-mcp-port', String(AGY_TOOL_SERVER_PORT),
             '--log-file', this.logFile,
             `--gemini_dir=${this.paths.home}`
@@ -171,6 +173,8 @@ export class AgyWorker {
             turn.push({ type: 'thinking', text: content.text });
         } else if (kind === 'usage_update' && update.used) {
             turn.contextTokens = update.used;
+        } else if (kind === 'tool_call' && update.name === 'search_web') {
+            turn.push({ type: 'search', query: update.args?.query || update.rawInput?.query || '' });
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
             // Client tools come through the tool server; this only shows life.
             turn.push({ type: 'activity' });
@@ -180,6 +184,12 @@ export class AgyWorker {
     #onRequest(method, params) {
         if (method !== 'session/request_permission') return null;
         const name = String(params.toolCall?.name || '');
+        // The search agent may use agy's own search, and nothing else.
+        const label = `${name} ${params.toolCall?.title || ''}`;
+        if (this.kind === 'search' && /search_web|web search/i.test(label)) {
+            const allow = (params.options || []).find(o => o.kind === 'allow_once' || o.kind === 'allow_always');
+            if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } };
+        }
         const alias = name.startsWith(AGY_TOOL_PREFIX) ? name.slice(AGY_TOOL_PREFIX.length) : null;
         const ours = alias !== null && this.peer.tools.some(tool => tool.name === alias);
         const kinds = ours ? ['allow_once', 'allow_always'] : ['reject_once', 'reject_always'];

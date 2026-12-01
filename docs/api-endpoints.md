@@ -17,7 +17,7 @@ With the [agy backend](agy-backend.md) selected, `/v1/messages` and `/v1/models`
 | --- | --- | --- |
 | `/api/backend` | GET, POST | Read or set the backend (`{"backend": "agy"}`) |
 | `/api/agy/status` | GET | agy version and sign-in (`?refresh=true` checks again) |
-| `/api/agy/models` | GET | The account's models, the default and any missing choice |
+| `/api/agy/models` | GET | The account's models, the default, any missing choice, and `stale` while the list is the last one that could be read |
 | `/api/agy/quota` | GET | Remaining quota by model group |
 | `/api/agy/settings` | POST | `model` and `effort` |
 | `/api/agy/login`, `/api/agy/login/complete`, `/api/agy/login/cancel`, `/api/agy/logout` | POST | Sign in with a pasted code, or out |

@@ -69,7 +69,8 @@ const DEFAULT_CONFIG = {
         effort: 'medium',           // Thinking level when a request names none
         binary: '',                 // Path of agy; empty = find it
         maxProcesses: 4,            // agy processes kept at once
-        responseTimeoutSeconds: 300 // Longest silence from agy before a request fails
+        responseTimeoutSeconds: 300, // Longest silence from agy before a request fails
+        webSearch: true             // Answer Claude Code's WebSearch with agy's own search
     },
     // How often the proxy reloads each account's model list (ms), so models
     // only some tiers offer go to accounts that have them. 0 = only at startup.

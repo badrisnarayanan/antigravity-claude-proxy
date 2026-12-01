@@ -26,7 +26,8 @@
     "effort": "medium",
     "binary": "",
     "maxProcesses": 4,
-    "responseTimeoutSeconds": 300
+    "responseTimeoutSeconds": 300,
+    "webSearch": true
   },
 
   "antigravityClientVersion": "",

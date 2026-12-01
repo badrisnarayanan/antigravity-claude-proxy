@@ -9,7 +9,8 @@ import { logger } from '../utils/logger.js';
 import { AGY_RESPONSE_TIMEOUT_MS, AGY_TOOL_SETTLE_MS } from './constants.js';
 import { AgyError, agyOverloadedError, classifyAgyFailure } from './errors.js';
 import { turnErrorText } from './step-log.js';
-import { textTurnKey } from './prompt-builder.js';
+import { rememberedState } from './prompt-builder.js';
+import { resolvedPages } from './search-results.js';
 
 // agy writes its own failure notices as reply text that starts with this sign.
 const NOTICE = /^\s*⚠/;
@@ -45,7 +46,9 @@ export class ReplyStream {
         this.calls = [];
         this.held = '';
         // JSON output is checked and cleaned as a whole, so it is held back.
-        this.holding = this.plan.jsonOutput;
+        // A web search reply lists the searches before its text, which is known at the end.
+        this.holding = this.plan.jsonOutput || this.plan.webSearch;
+        this.searches = [];
         this.finished = false;
         this.parked = false;
     }
@@ -66,7 +69,9 @@ export class ReplyStream {
                         yield* this.#endWithToolCalls(turn);
                     } else if (Date.now() - lastEventAt >= AGY_RESPONSE_TIMEOUT_MS) {
                         throw agyOverloadedError(failureOf(turn, `agy sent nothing for ${Math.round(AGY_RESPONSE_TIMEOUT_MS / 1000)} seconds.`));
-                    } else if (this.reply.started) {
+                    } else {
+                        // Held text must not leave the connection silent.
+                        if (this.holding) yield* this.reply.start();
                         yield { type: 'ping' };
                     }
                     continue;
@@ -79,6 +84,9 @@ export class ReplyStream {
                     yield* this.#text(turn, event.text);
                 } else if (event.type === 'tool_call') {
                     if (this.#acceptCall(turn, event)) settleUntil = Date.now() + AGY_TOOL_SETTLE_MS;
+                } else if (event.type === 'search') {
+                    const { maxUses } = this.plan.webSearch;
+                    if (!maxUses || this.searches.length < maxUses) this.searches.push({ query: event.query });
                 } else if (event.type === 'tool_cancelled') {
                     this.calls = this.calls.filter(call => call.id !== event.id);
                 } else if (event.type === 'done') {
@@ -104,6 +112,12 @@ export class ReplyStream {
         }
         yield* this.reply.addText(text);
         if (this.reply.stopSequence) yield* this.#finish('stop_sequence', turn.contextTokens);
+    }
+
+    async *#searchAnswer() {
+        const { text, results } = await resolvedPages(this.held, this.plan.webSearch);
+        this.held = text;
+        yield* this.reply.addWebSearch(this.searches, results);
     }
 
     *#releaseHeldText() {
@@ -141,12 +155,13 @@ export class ReplyStream {
         yield* this.#finish('tool_use', turn.contextTokens);
     }
 
-    *#endTurn(turn, { stopReason }) {
+    async *#endTurn(turn, { stopReason }) {
         const errorText = turnErrorText(turn.worker.paths.home, turn.sessionId, turn.stepBefore);
         if (errorText) throw classifyAgyFailure(failureOf(turn, errorText));
         if (stopReason === 'refusal') throw classifyAgyFailure(failureOf(turn, 'RESOURCE_EXHAUSTED: agy refused the turn'));
         if (stopReason === 'cancelled') throw new AgyError(failureOf(turn, 'agy cancelled the turn.'));
 
+        if (this.plan.webSearch && this.searches.length) yield* this.#searchAnswer();
         yield* this.#releaseHeldText();
         if (!this.reply.outputChars) {
             if (turn.lastFailure) throw classifyAgyFailure(failureOf(turn, 'agy returned no reply.'));
@@ -154,9 +169,8 @@ export class ReplyStream {
         }
         const reason = String(stopReason).startsWith('max_') ? 'max_tokens' : 'end_turn';
         // After a stop sequence agy's history holds more than the client saw.
-        if (!this.reply.stopSequence && this.reply.text) {
-            const key = textTurnKey(this.request.system, this.request.messages, this.reply.text);
-            this.conversations.keep(this.conversation, key);
+        if (!this.reply.stopSequence && this.reply.text && !this.plan.webSearch) {
+            this.conversations.keep(this.conversation, rememberedState(this.request.system, this.request.messages, this.reply.text));
         }
         yield* this.#finish(reason, turn.contextTokens);
     }

@@ -39,6 +39,7 @@ export class AnthropicReply {
         this.text = '';
         this.outputChars = 0;
         this.hasToolUse = false;
+        this.searchCount = 0;
         this.stopSequence = null;
         this.started = false;
     }
@@ -151,6 +152,34 @@ export class AnthropicReply {
     }
 
     /**
+     * Web searches agy ran: each as a server tool call. The pages found go in
+     * the first result, since agy reports no pages of its own.
+     * @param {Array<{ query: string }>} searches
+     * @param {Object[]} results
+     */
+    addWebSearch(searches, results) {
+        const events = [...this.start(), ...this.#flushText(), ...this.#close()];
+        searches.forEach((search, position) => {
+            const id = `srvtoolu_${crypto.randomBytes(12).toString('hex')}`;
+            const input = JSON.stringify({ query: search.query });
+            this.outputChars += input.length;
+            events.push(
+                { type: 'content_block_start', index: this.index, content_block: { type: 'server_tool_use', id, name: 'web_search', input: {} } },
+                { type: 'content_block_delta', index: this.index, delta: { type: 'input_json_delta', partial_json: input } },
+                { type: 'content_block_stop', index: this.index++ },
+                {
+                    type: 'content_block_start',
+                    index: this.index,
+                    content_block: { type: 'web_search_tool_result', tool_use_id: id, content: position === 0 ? results : [] }
+                },
+                { type: 'content_block_stop', index: this.index++ }
+            );
+            this.searchCount++;
+        });
+        return events;
+    }
+
+    /**
      * @param {{ stopReason?: string, inputTokens: number, outputTokens?: number }} result
      */
     finish({ stopReason, inputTokens, outputTokens }) {
@@ -172,7 +201,8 @@ export class AnthropicReply {
                 input_tokens: inputTokens,
                 output_tokens: outputTokens || Math.ceil(this.outputChars / 4),
                 cache_read_input_tokens: 0,
-                cache_creation_input_tokens: 0
+                cache_creation_input_tokens: 0,
+                ...(this.searchCount ? { server_tool_use: { web_search_requests: this.searchCount } } : {})
             }
         }, { type: 'message_stop' });
         return events;

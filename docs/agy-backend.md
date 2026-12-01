@@ -159,7 +159,8 @@ In `config.json`:
     "effort": "medium",
     "binary": "",
     "maxProcesses": 4,
-    "responseTimeoutSeconds": 300
+    "responseTimeoutSeconds": 300,
+    "webSearch": true
   }
 }
 ```
@@ -169,6 +170,8 @@ In `config.json`:
 | `binary` | Path of agy. Empty: `PATH`, then `~/.local/bin`. `AGY_BIN` overrides it. |
 | `maxProcesses` | agy processes kept at once. Each serves one reply at a time. |
 | `responseTimeoutSeconds` | Longest silence from agy before a request fails. |
+| `webSearch` | Answer WebSearch with agy's own search (default `true`). |
+| `modelsCacheSeconds` | How long the model list is kept before it is read again (default 600). If `agy models` fails, the last list that worked stays in use and the next try waits a minute. |
 
 `AGY_GEMINI_DIR` moves the agy folder. Give it a folder only the proxy uses: the
 proxy writes its tool server into `config/mcp_config.json` there, which would
@@ -178,12 +181,19 @@ break the editor tools of an agy that shares the folder. `~/.gemini` is refused.
 
 - agy gets a custom agent with no tools of its own. Claude Code's tools reach it
   through a tool server inside the proxy, and the proxy refuses every other
-  permission agy asks for.
+  permission agy asks for. Web search requests run on a second agent whose only
+  tool is agy's search.
 - A tool call ends the reply with `stop_reason: tool_use`. The agy turn stays
   open until the next request brings the result. After an hour, or when every
   process is busy, the turn is paused and resumed when the result arrives.
-- A follow-up request reuses the agy session. After an edited history, `/compact`
-  or a restart, a new session receives the earlier turns as a transcript.
+- A follow-up request reuses the agy session that has already seen the start of
+  the conversation. Messages are compared by what was said, so reminders Claude
+  Code adds, tool results it clears and thinking it drops do not matter. Turns the
+  session missed (the conversation went on elsewhere) are sent as a transcript with
+  the new message. When the history differs in the middle but the first message and
+  last reply match one session, that session is used. After `/compact`, a changed
+  system prompt or a restart, a new session receives the earlier turns as a
+  transcript.
 - Tool names longer than agy allows are shortened and restored. Tools that Claude
   Code loads on demand (`ToolSearch`) restart the agy turn once, because agy
   reads new tools only when a turn starts.
@@ -191,7 +201,12 @@ break the editor tools of an agy that shares the folder. `~/.gemini` is refused.
 
 ## Limits
 
-- **No web search.** Claude Code's WebSearch tool returns an error.
+- **Web search is agy's own.** Claude Code's WebSearch tool is answered by agy's
+  Google Search in a separate search-only agy process. agy reports the query and
+  writes its sources as links, so the result list is only as complete as those
+  links; it has no page ages or snippets. `allowed_domains`, `blocked_domains`
+  and `max_uses` are passed as instructions, not enforced. Set
+  `agy.webSearch: false` to refuse WebSearch as before.
 - **One tool call at a time.** agy does not call tools in parallel.
 - **Ignored settings:** `max_tokens`, `temperature`, `top_p` and `top_k`.
 - **Structured output** is requested in the prompt and checked, not enforced by

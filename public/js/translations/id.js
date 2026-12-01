@@ -529,7 +529,7 @@ window.translations.id = {
     backendDesc: "Yang menjawab permintaan Claude Code. Pergantian langsung berlaku; balasan yang sedang berjalan diselesaikan dulu.",
     backendCloudCode: "Cloud Code",
     backendAgy: "Antigravity CLI (agy)",
-    backendAgyNote: "Nama model Claude diarahkan ke model bawaan di bawah. Pencarian web dan kumpulan akun milik Cloud Code.",
+    backendAgyNote: "Nama model Claude diarahkan ke model bawaan di bawah. Kumpulan akun milik Cloud Code.",
     backendSwitched: "Backend diganti",
     backendSwitchFailed: "Tidak dapat mengganti backend",
     backendLoadFailed: "Tidak dapat memuat status backend",

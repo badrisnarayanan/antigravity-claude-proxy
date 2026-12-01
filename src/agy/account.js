@@ -17,7 +17,9 @@ import { prepareWorkspace } from './workspace.js';
 
 const execFileAsync = promisify(execFile);
 const STATUS_CACHE_MS = 60000;
-const MODELS_CACHE_MS = 600000;
+const MODELS_RETRY_MS = 60000;
+// Seconds the model list is kept before it is read again (config agy.modelsCacheSeconds).
+const modelsCacheMs = () => (config.agy?.modelsCacheSeconds ?? 600) * 1000;
 const QUOTA_CACHE_MS = 60000;
 const LOGIN_TIMEOUT_MS = 600000;
 const LOGIN_RESULT_TIMEOUT_MS = 60000;
@@ -117,23 +119,37 @@ export async function getModelChoice() {
         models: data,
         values,
         defaultModel,
-        missingModel: defaultModel && defaultModel !== configured ? configured : null
+        missingModel: defaultModel && defaultModel !== configured ? configured : null,
+        // True while the list is the last one that could be read
+        stale: modelsCache?.stale === true
     };
+}
+
+/**
+ * Read the model list again when it is due. If that fails, the last list that
+ * could be read stays in use, and another try waits a minute. A sign-in problem
+ * is not hidden that way.
+ */
+async function refreshModels() {
+    const due = !modelsCache || Date.now() - modelsCache.at > modelsCacheMs();
+    if (!due || (modelsCache?.retryAt > Date.now())) return;
+    try {
+        modelsCache = { at: Date.now(), models: await readModels(), stale: false, retryAt: 0 };
+    } catch (error) {
+        const failure = error.anthropic || classifyAgyFailure(`could not list the models: ${String(error.stderr || error.message).trim().slice(-300)}`);
+        if (!modelsCache || failure.code === 'AGY_NOT_SIGNED_IN' || failure.code === 'AGY_NOT_INSTALLED') {
+            modelsCache = null;
+            throw failure;
+        }
+        if (!modelsCache.stale) logger.warn(`[Agy] Could not read the model list; using the last one that worked: ${failure.message}`);
+        modelsCache = { ...modelsCache, stale: true, retryAt: Date.now() + MODELS_RETRY_MS };
+    }
 }
 
 /** The models in the format of GET /v1/models. */
 export async function listModels() {
     forgetStaleAccount();
-    if (!modelsCache || Date.now() - modelsCache.at > MODELS_CACHE_MS) {
-        let models;
-        try {
-            models = await readModels();
-        } catch (error) {
-            if (error.anthropic) throw error;
-            throw classifyAgyFailure(`could not list the models: ${String(error.stderr || error.message).trim().slice(-300)}`);
-        }
-        modelsCache = { at: Date.now(), models };
-    }
+    await refreshModels();
     return {
         object: 'list',
         data: modelsCache.models.map(({ id, name }) => ({
