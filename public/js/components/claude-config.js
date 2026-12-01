@@ -64,6 +64,11 @@ window.Components.claudeConfig = () => ({
             }
         });
 
+        // Each backend suggests its own presets.
+        this.$watch('$store.backend.name', () => {
+            if (this.$store.global.settingsTab === 'claude') this.fetchPresets();
+        });
+
         this.$watch('$store.data.models', (val) => {
             this.models = val || [];
         });
@@ -149,6 +154,7 @@ window.Components.claudeConfig = () => ({
             } else {
                 this.gemini1mSuffix = hasExistingSuffix || !hasGeminiModels;
             }
+            this.syncSelectedPreset();
         } catch (e) {
             console.error('Failed to fetch Claude config:', e);
         }
@@ -216,10 +222,7 @@ window.Components.claudeConfig = () => ({
             const data = await response.json();
             if (data.status === 'ok') {
                 this.presets = data.presets || [];
-                // Auto-select first preset if none selected
-                if (this.presets.length > 0 && !this.selectedPresetName) {
-                    this.selectedPresetName = this.presets[0].name;
-                }
+                this.syncSelectedPreset();
             }
         } catch (e) {
             console.error('Failed to fetch presets:', e);
@@ -248,10 +251,24 @@ window.Components.claudeConfig = () => ({
     },
 
     /**
+     * Show the preset the Claude settings match, or none. A preset shown as
+     * selected but not loaded could not be picked.
+     */
+    syncSelectedPreset() {
+        const selected = this.presets.find(p => p.name === this.selectedPresetName);
+        if (selected && this.presetMatches(selected)) return;
+        this.selectedPresetName = this.presets.find(p => this.presetMatches(p))?.name || '';
+    },
+
+    /**
      * Check if current config matches any saved preset
      * @returns {boolean} True if current config matches a preset
      */
     currentConfigMatchesPreset() {
+        return this.presets.some(preset => this.presetMatches(preset));
+    },
+
+    presetMatches(preset) {
         const relevantKeys = [
             'ANTHROPIC_BASE_URL',
             'ANTHROPIC_AUTH_TOKEN',
@@ -263,19 +280,7 @@ window.Components.claudeConfig = () => ({
             'ENABLE_EXPERIMENTAL_MCP_CLI'
         ];
 
-        for (const preset of this.presets) {
-            let matches = true;
-            for (const key of relevantKeys) {
-                const currentVal = this.config.env[key] || '';
-                const presetVal = preset.config[key] || '';
-                if (currentVal !== presetVal) {
-                    matches = false;
-                    break;
-                }
-            }
-            if (matches) return true;
-        }
-        return false;
+        return relevantKeys.every(key => (this.config.env?.[key] || '') === (preset.config[key] || ''));
     },
 
     /**

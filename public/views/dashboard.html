@@ -69,6 +69,88 @@
 
     <!-- Actual Content (首次加载完成后显示) -->
     <div x-show="!$store.data.initialLoad" class="space-y-6">
+        <!-- agy backend: its account and quota -->
+        <div x-cloak x-show="$store.backend.name === 'agy'" class="space-y-6" data-testid="agy-dashboard"
+            x-effect="if ($store.global.activeTab === 'dashboard' && $store.backend.name === 'agy') $store.backend.showAgy()">
+            <div x-show="$store.backend.missingModel" role="alert" data-testid="agy-model-gone"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neon-yellow/40 bg-neon-yellow/5 px-4 py-3">
+                <span class="text-xs text-gray-300"
+                    x-text="$store.global.t('agyModelGone', {model: $store.backend.missingModel, active: $store.backend.defaultModel})"></span>
+                <button type="button" class="btn btn-xs btn-outline border-neon-yellow/40 text-neon-yellow"
+                    @click="$store.global.activeTab = 'models'" x-text="$store.global.t('agyChooseModel')"></button>
+            </div>
+
+            <div class="view-card flex flex-wrap items-center justify-between gap-4">
+                <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-2 h-2 rounded-full flex-shrink-0"
+                        :class="$store.backend.agy?.signedIn ? 'bg-neon-green' : 'bg-neon-yellow'"></span>
+                    <div class="min-w-0">
+                        <h3 class="text-[15px] font-medium text-white" x-text="$store.global.t('agyAccountTitle')"></h3>
+                        <p class="text-xs text-gray-500"
+                            x-text="$store.backend.agy ? $store.global.t($store.backend.signInKey) : $store.global.t('agyChecking')"></p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-4 text-xs">
+                    <span class="text-gray-500" x-show="$store.backend.agy">
+                        <span x-text="$store.global.t('agyModel')"></span>
+                        <span class="font-mono text-gray-300 ml-1"
+                            x-text="$store.backend.agy ? ($store.backend.defaultModel || $store.backend.agy.model) + ' · ' + $store.backend.agy.effort : ''"></span>
+                    </span>
+                    <button type="button" class="btn btn-xs btn-outline border-neon-cyan/40 text-neon-cyan"
+                        @click="$store.global.activeTab = 'accounts'" x-text="$store.global.t('agyManageAccount')"></button>
+                </div>
+            </div>
+
+            <div class="view-card" data-testid="agy-quota">
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+                    <h3 class="text-[15px] font-medium text-white" x-text="$store.global.t('agyQuotaTitle')"></h3>
+                    <div class="flex items-center gap-2 text-xs text-gray-500">
+                        <span x-show="$store.backend.quota.fetchedAt"
+                            x-text="$store.global.t('limitUpdatedAt', {time: new Date($store.backend.quota.fetchedAt || 0).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})})"></span>
+                        <button type="button" class="btn btn-xs btn-ghost btn-square text-gray-500 hover:text-white"
+                            @click="$store.backend.loadQuota()" :title="$store.global.t('refreshData')" :aria-label="$store.global.t('refreshData')">
+                            <svg class="w-3.5 h-3.5" :class="$store.backend.quota.loading && 'animate-spin'" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+                <p x-show="$store.backend.quota.error" class="text-xs text-neon-red/90 mb-3 break-words"
+                    x-text="$store.global.t('limitLoadFailed') + ' ' + ($store.backend.quota.error || '')"></p>
+                <p x-show="!$store.backend.quota.groups.length && !$store.backend.quota.error" class="text-xs text-gray-500 py-4 text-center"
+                    x-text="$store.global.t($store.backend.quota.loading ? 'agyChecking' : $store.backend.quota.signedOut ? 'agyQuotaSignedOut' : 'noLimitData')"></p>
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <template x-for="group in $store.backend.quota.groups" :key="group.name">
+                        <div class="rounded-lg border border-space-border/60 bg-space-900/40 p-4 space-y-3">
+                            <div>
+                                <div class="text-sm text-gray-200" x-text="group.name"></div>
+                                <div class="text-[11px] text-gray-500" x-text="group.description"></div>
+                            </div>
+                            <template x-for="limit in group.windows" :key="limit.id">
+                                <div class="space-y-1.5">
+                                    <div class="flex items-baseline justify-between text-xs">
+                                        <span class="text-gray-400" x-text="$store.backend.windowLabel(limit)"></span>
+                                        <span class="font-mono text-gray-200" data-testid="agy-quota-percent"
+                                            x-text="$store.global.t('agyQuotaLeft', {percent: $store.backend.percent(limit)})"></span>
+                                    </div>
+                                    <div class="h-2 rounded-full bg-space-800 overflow-hidden" role="progressbar"
+                                        :aria-label="group.name" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="$store.backend.percent(limit)">
+                                        <div class="h-full rounded-full transition-all" :class="$store.backend.barClass(limit)"
+                                            :style="`width: ${$store.backend.percent(limit)}%`"></div>
+                                    </div>
+                                    <div class="text-[11px] text-gray-500" x-text="$store.backend.resetLabel(limit)"
+                                        :title="limit.resetTime ? new Date(limit.resetTime).toLocaleString() : ''"></div>
+                                </div>
+                            </template>
+                        </div>
+                    </template>
+                </div>
+            </div>
+        </div>
+
+        <!-- The account pool -->
+        <div x-show="$store.backend.name !== 'agy'" class="space-y-6">
         <!-- Stats Grid -->
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 lg:gap-3">
         <div
@@ -316,6 +398,7 @@
             </template>
         </div>
     </div>
+        </div>
 
     <!-- Usage Trend Chart -->
     <div class="view-card">
