@@ -29,6 +29,7 @@ import {
     getUserEmail,
     extractCodeFromInput
 } from '../auth/oauth.js';
+import { readBackendSetting } from '../config.js';
 
 const SERVER_PORT = process.env.PORT || DEFAULT_PORT;
 
@@ -465,6 +466,10 @@ async function main() {
     console.log('║   Antigravity Proxy Account Manager    ║');
     console.log('║   Use --no-browser for headless mode   ║');
     console.log('╚════════════════════════════════════════╝');
+    if (readBackendSetting()?.backend === 'agy') {
+        console.log('\nNote: the agy backend is selected. It uses its own single account');
+        console.log('(sign in with "acc agy login"). These accounts are for Cloud Code.\n');
+    }
 
     const rl = createRL();
 

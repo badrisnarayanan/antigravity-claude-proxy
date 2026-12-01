@@ -23,6 +23,9 @@ import { logger } from '../utils/logger.js';
 import { getAuthorizationUrl, completeOAuthFlow, startCallbackServer } from '../auth/oauth.js';
 import { loadAccounts, saveAccounts } from '../account-manager/storage.js';
 import { getPackageVersion } from '../utils/helpers.js';
+import { mountBackendRoutes } from './backend-routes.js';
+import { getBackend } from '../backend.js';
+import { agyClaudePreset } from '../agy/presets.js';
 
 // Get package version
 const packageVersion = getPackageVersion();
@@ -553,6 +556,8 @@ export function mountWebUI(app, dirname, accountManager) {
         }
     });
 
+    mountBackendRoutes(app);
+
     /**
      * GET /api/config - Get server configuration
      */
@@ -840,8 +845,10 @@ export function mountWebUI(app, dirname, accountManager) {
             const claudeConfig = await readClaudeConfig();
 
             if (mode === 'proxy') {
-                // Switch to proxy mode - use first default preset config (e.g., "Claude Thinking")
-                claudeConfig.env = { ...DEFAULT_PRESETS[0].config };
+                // Switch to proxy mode - use first default preset config (e.g., "Claude Thinking"),
+                // or the agy preset while that backend answers
+                const preset = getBackend() === 'agy' ? await agyClaudePreset() : DEFAULT_PRESETS[0];
+                claudeConfig.env = { ...preset.config };
             } else {
                 // Switch to paid mode - remove env entirely
                 delete claudeConfig.env;
@@ -870,7 +877,12 @@ export function mountWebUI(app, dirname, accountManager) {
      */
     app.get('/api/claude/presets', async (req, res) => {
         try {
-            const presets = await readPresets();
+            let presets = await readPresets();
+            // First in agy mode, so the dashboard suggests it. It is not saved.
+            if (getBackend() === 'agy') {
+                const agy = await agyClaudePreset();
+                if (!presets.some(preset => preset.name === agy.name)) presets = [agy, ...presets];
+            }
             res.json({ status: 'ok', presets });
         } catch (error) {
             res.status(500).json({ status: 'error', error: error.message });

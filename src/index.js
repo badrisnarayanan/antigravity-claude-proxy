@@ -13,6 +13,7 @@ import { DEFAULT_PORT } from './constants.js';
 import { logger } from './utils/logger.js';
 import { config } from './config.js';
 import { STRATEGY_NAMES } from './account-manager/strategies/index.js';
+import { getBackend } from './backend.js';
 import { getPackageVersion } from './utils/helpers.js';
 import path from 'path';
 import os from 'os';
@@ -98,6 +99,7 @@ const server = app.listen(PORT, HOST, (err) => {
     let controlSection = '║  Control:                                                    ║\n';
     controlSection += '║    --strategy=<s>     Set account selection strategy         ║\n';
     controlSection += `${border}  ${align(strategyLine2)}${border}\n`;
+    controlSection += '║    --backend=<b>      cloudcode (default) or agy             ║\n';
     if (!isDebug) {
         controlSection += '║    --dev-mode         Enable developer mode                  ║\n';
     }
@@ -113,6 +115,9 @@ const server = app.listen(PORT, HOST, (err) => {
     let statusSection = '║                                                              ║\n';
     statusSection += '║  Active Modes:                                               ║\n';
     statusSection += `${border}    ${align4(`✓ Strategy: ${strategyLabel}`)}${border}\n`;
+    if (getBackend() === 'agy') {
+        statusSection += `${border}    ${align4('✓ Backend: agy (Antigravity CLI, one account)')}${border}\n`;
+    }
     if (isDebug) {
         statusSection += '║    ✓ Developer mode enabled                                   ║\n';
     }
@@ -122,6 +127,19 @@ const server = app.listen(PORT, HOST, (err) => {
     if (process.env.CLAUDE_CONFIG_PATH) {
         statusSection += `${border}    ${align4(`✓ Claude config: ${process.env.CLAUDE_CONFIG_PATH}`)}${border}\n`;
     }
+
+    const agySection = `║  agy account (one):                                          ║
+║    Sign in:  acc agy login                                   ║
+║    Check:    acc agy status                                  ║
+║                                                              ║`;
+    const poolSection = `║  Add Google accounts:                                        ║
+║    npm run accounts                                          ║
+║                                                              ║
+║  Prerequisites (if no accounts configured):                  ║
+║    - Antigravity must be running                             ║
+║    - Have a chat panel open in Antigravity                   ║
+║                                                              ║`;
+    const accountSection = getBackend() === 'agy' ? agySection : poolSection;
 
     const environmentSection = `║  Environment Variables:                                      ║
 ║    PORT                Server port (default: 8080)           ║
@@ -155,13 +173,7 @@ ${border}    ${align4(`export ANTHROPIC_BASE_URL=http://localhost:${PORT}`)}${bo
 ${border}    ${align4(`export ANTHROPIC_API_KEY=${config.apiKey || 'dummy'}`)}${border}
 ║    claude                                                    ║
 ║                                                              ║
-║  Add Google accounts:                                        ║
-║    npm run accounts                                          ║
-║                                                              ║
-║  Prerequisites (if no accounts configured):                  ║
-║    - Antigravity must be running                             ║
-║    - Have a chat panel open in Antigravity                   ║
-║                                                              ║
+${accountSection}
 ${environmentSection}
 ╚══════════════════════════════════════════════════════════════╝
   `);

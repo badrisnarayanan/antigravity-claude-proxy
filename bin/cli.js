@@ -352,6 +352,15 @@ async function restartServer() {
   await startServer();
 }
 
+/** The backend saved in the proxy's settings; a --backend flag can differ. */
+function savedBackend() {
+  try {
+    return JSON.parse(readFileSync(join(CONFIG_DIR, 'config.json'), 'utf-8')).backend || 'cloudcode';
+  } catch (error) {
+    return error.code === 'ENOENT' ? 'cloudcode' : 'unknown (settings file unreadable)';
+  }
+}
+
 /**
  * Show server status
  */
@@ -371,6 +380,7 @@ function showStatus() {
     console.log('  DETAILS');
     console.log(`  ├─ PID: ${pid}`);
     console.log(`  ├─ Port: ${port}`);
+    console.log(`  ├─ Backend: ${savedBackend()} (see: acc backend)`);
     console.log(`  ├─ API: http://localhost:${port}`);
     console.log(`  └─ Dashboard: http://localhost:${port}/`);
     console.log('');
@@ -462,6 +472,14 @@ USAGE
   accounts verify    Check account health
   accounts clear     Remove all accounts
 
+━━━ BACKEND ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  backend            Show which backend answers requests
+  backend agy        Use Google's Antigravity CLI (one account)
+  backend cloudcode  Use Cloud Code with your accounts (default)
+  agy login          Sign the agy backend in with Google
+  agy status         Check agy and its sign-in
+  agy logout         Sign the agy backend out
+
 ━━━ OPTIONS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   --help, -h         Show this help
   --version, -v      Show version
@@ -469,6 +487,7 @@ USAGE
   --strategy=NAME    Load balancing: hybrid (default),
                      sticky (cache-optimized), round-robin
   --fallback         Enable model fallback on errors
+  --backend=NAME     cloudcode (default) or agy
 
 ━━━ ENVIRONMENT ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   PORT              Custom port (default: 8080)
@@ -530,6 +549,18 @@ async function main() {
     case 'ui':
       await openUI();
       break;
+
+    case 'backend': {
+      const { runBackendCommand } = await import('../src/cli/backend.js');
+      process.exitCode = await runBackendCommand(args.slice(1));
+      break;
+    }
+
+    case 'agy': {
+      const { runAgyCommand } = await import('../src/cli/backend.js');
+      process.exitCode = await runAgyCommand(args.slice(1));
+      break;
+    }
 
     case 'accounts': {
       // Pass remaining args to accounts CLI

@@ -71,6 +71,7 @@ export class ModelCatalogRefresher {
     #staggerMs;
     #initialDelayMs;
     #deps;
+    #isActive;
     #timer = null;
     #startTimer = null;
     #running = null;
@@ -82,6 +83,7 @@ export class ModelCatalogRefresher {
      * @param {number} [options.staggerMs] - Pause between two accounts, so Google isn't hit all at once
      * @param {number} [options.initialDelayMs] - Delay before the first pass after start()
      * @param {Object} [options.deps] - Overridable fetchers (tests)
+     * @param {() => boolean} [options.isActive] - False while the pool is not in use
      */
     constructor(accountManager, options = {}) {
         this.#accountManager = accountManager;
@@ -89,6 +91,7 @@ export class ModelCatalogRefresher {
         this.#staggerMs = options.staggerMs ?? 2000;
         this.#initialDelayMs = options.initialDelayMs ?? 3000;
         this.#deps = options.deps || {};
+        this.#isActive = options.isActive || (() => true);
     }
 
     /**
@@ -121,7 +124,7 @@ export class ModelCatalogRefresher {
                 const accounts = this.#accountManager.getAllAccounts();
                 let first = true;
                 for (const account of accounts) {
-                    if (!account || account.enabled === false || account.isInvalid
+                    if (!this.#isActive() || !account || account.enabled === false || account.isInvalid
                         || !ModelCatalogRefresher.isStale(account, maxAgeMs)) {
                         result.skipped++;
                         continue;
