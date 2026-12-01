@@ -33,6 +33,9 @@ import {
     isValidationRequired,
     extractVerificationUrl,
     isAccountBanned,
+    isBareWaf429,
+    isWafFilterError,
+    isAccountTosBannedError,
     calculateSmartBackoff
 } from './rate-limit-state.js';
 import crypto from 'crypto';
@@ -166,6 +169,7 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                 try {
                     const url = `${endpoint}/v1internal:streamGenerateContent?alt=sse`;
 
+                    const reqStartMs = Date.now();
                     const response = await throttledFetch(url, {
                         method: 'POST',
                         headers: buildHeaders(token, model, 'text/event-stream', payload.request.sessionId),
@@ -194,6 +198,11 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
 
                         if (response.status === 429) {
                             const resetMs = parseResetTime(response, errorText);
+                            const elapsedMs = Date.now() - reqStartMs;
+                            if (isBareWaf429(response, errorText, resetMs, elapsedMs)) {
+                                logger.error(`[CloudCode] Bare WAF 429 detected on ${account.email} for ${model} (${elapsedMs}ms, no details/RetryInfo). Circuit-breaking without cooldown or account failover.`);
+                                throw new Error(`WAF_CONTENT_FILTER: Upstream content filter rejected request for ${model} (${elapsedMs}ms). Aborted without account rotation to protect pool.`);
+                            }
                             const consecutiveFailures = accountManager.getConsecutiveFailures?.(account.email) || 0;
 
                             // Check if capacity issue (NOT quota) - retry same endpoint with progressive backoff
@@ -294,6 +303,14 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                             throw new Error(`invalid_request_error: ${errorText}`);
                         }
 
+                        // Permanent ToS ban MUST be checked BEFORE validation-required and MUST circuit-break
+                        // immediately without rotating to another account to prevent cascade bans.
+                        if (isAccountBanned(errorText)) {
+                            logger.error(`[CloudCode] ${response.status} ToS BANNED for ${account.email}, marking invalid permanently and circuit-breaking without account failover.`);
+                            accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
+                            throw new Error(`ACCOUNT_TOS_BANNED: Account ${account.email} disabled by upstream ToS enforcement. Aborted without account rotation to protect pool.`);
+                        }
+
                         // 403 with VALIDATION_REQUIRED or PERMISSION_DENIED is an account-level error
                         // The account needs validation (captcha, terms, etc.) - trying different endpoints won't help
                         // Mark account as invalid (requires user intervention) and rotate (fixes #248)
@@ -301,14 +318,6 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                             const verifyUrl = extractVerificationUrl(errorText);
                             logger.warn(`[CloudCode] 403 VALIDATION_REQUIRED/PERMISSION_DENIED for ${account.email}, marking invalid and rotating account...`);
                             accountManager.markInvalid(account.email, 'Account requires verification', verifyUrl);
-                            throw new AccountForbiddenError(errorText, account.email);
-                        }
-
-                        // 403 with permanent ToS ban — account is permanently disabled by Google
-                        // Unlike VALIDATION_REQUIRED, this cannot be resolved by verification
-                        if (response.status === 403 && isAccountBanned(errorText)) {
-                            logger.warn(`[CloudCode] 403 ToS BANNED for ${account.email}, marking invalid permanently...`);
-                            accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
                             throw new AccountForbiddenError(errorText, account.email);
                         }
 
@@ -362,6 +371,7 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                             await sleep(backoffMs, signal);
 
                             // Refetch the response
+                            const retryStartMs = Date.now();
                             currentResponse = await throttledFetch(url, {
                                 method: 'POST',
                                 headers: buildHeaders(token, model, 'text/event-stream', payload.request.sessionId),
@@ -371,11 +381,22 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
 
                             // Handle specific error codes on retry
                             if (!currentResponse.ok) {
-                                const retryErrorText = await currentResponse.text();
+                                let retryErrorText = await currentResponse.text();
+                                const retryElapsedMs = Date.now() - retryStartMs;
 
-                                // Rate limit error - mark account and throw to trigger account switch
+                                if (isAccountBanned(retryErrorText)) {
+                                    logger.error(`[CloudCode] ${currentResponse.status} ToS BANNED during empty-response retry for ${account.email}, marking invalid permanently and circuit-breaking.`);
+                                    accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
+                                    throw new Error(`ACCOUNT_TOS_BANNED: Account ${account.email} disabled by upstream ToS enforcement. Aborted without account rotation to protect pool.`);
+                                }
+
+                                // Rate limit error - check bare WAF 429 before marking account or switching
                                 if (currentResponse.status === 429) {
                                     const resetMs = parseResetTime(currentResponse, retryErrorText);
+                                    if (isBareWaf429(currentResponse, retryErrorText, resetMs, retryElapsedMs)) {
+                                        logger.error(`[CloudCode] Bare WAF 429 during empty-response retry on ${account.email} for ${model} (${retryElapsedMs}ms). Circuit-breaking without cooldown or failover.`);
+                                        throw new Error(`WAF_CONTENT_FILTER: Upstream content filter rejected request for ${model} (${retryElapsedMs}ms). Aborted without account rotation to protect pool.`);
+                                    }
                                     accountManager.markRateLimited(account.email, resetMs, model);
                                     throw new Error(`429 RESOURCE_EXHAUSTED during retry: ${retryErrorText}`);
                                 }
@@ -396,14 +417,30 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                                 if (currentResponse.status >= 500) {
                                     logger.warn(`[CloudCode] Retry got ${currentResponse.status}, will retry...`);
                                     await sleep(1000, signal);
+                                    const secondRetryStartMs = Date.now();
                                     currentResponse = await throttledFetch(url, {
                                         method: 'POST',
-                                        headers: buildHeaders(token, model, 'text/event-stream'),
+                                        headers: buildHeaders(token, model, 'text/event-stream', payload.request.sessionId),
                                         body: JSON.stringify(payload),
                                         signal
                                     });
                                     if (currentResponse.ok) {
                                         continue;
+                                    }
+                                    retryErrorText = await currentResponse.text();
+                                    const secondElapsedMs = Date.now() - secondRetryStartMs;
+                                    if (isAccountBanned(retryErrorText)) {
+                                        logger.error(`[CloudCode] ${currentResponse.status} ToS BANNED during 5xx retry for ${account.email}, marking invalid permanently and circuit-breaking.`);
+                                        accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
+                                        throw new Error(`ACCOUNT_TOS_BANNED: Account ${account.email} disabled by upstream ToS enforcement. Aborted without account rotation to protect pool.`);
+                                    }
+                                    if (currentResponse.status === 429) {
+                                        const secondResetMs = parseResetTime(currentResponse, retryErrorText);
+                                        if (isBareWaf429(currentResponse, retryErrorText, secondResetMs, secondElapsedMs)) {
+                                            logger.error(`[CloudCode] Bare WAF 429 during 5xx retry on ${account.email} for ${model} (${secondElapsedMs}ms). Circuit-breaking without cooldown or failover.`);
+                                            throw new Error(`WAF_CONTENT_FILTER: Upstream content filter rejected request for ${model} (${secondElapsedMs}ms). Aborted without account rotation to protect pool.`);
+                                        }
+                                        accountManager.markRateLimited(account.email, secondResetMs, model);
                                     }
                                 }
 
@@ -416,6 +453,9 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
                     if (signal?.aborted) throw signal.reason;
                     // Part of the reply already went out: report the error, don't retry
                     if (emitted) throw endpointError;
+                    if (isWafFilterError(endpointError) || isAccountTosBannedError(endpointError)) {
+                        throw endpointError; // Circuit-break immediately; never retry other endpoints or accounts
+                    }
                     if (isRateLimitError(endpointError)) {
                         throw endpointError; // Re-throw to trigger account switch
                     }
@@ -449,6 +489,15 @@ export async function* sendMessageStream(anthropicRequest, accountManager, fallb
         } catch (error) {
             if (signal?.aborted) throw signal.reason;
             if (emitted) throw error;
+            if (error?.message?.startsWith('ACCOUNT_BANNED:')) {
+                if (account?.email) {
+                    accountManager.markInvalid(account.email, 'Account banned — Gemini disabled for Terms of Service violation');
+                }
+                throw new Error(`ACCOUNT_TOS_BANNED: Account ${account?.email || 'unknown'} disabled by upstream ToS enforcement. Aborted without account rotation to protect pool.`);
+            }
+            if (isWafFilterError(error) || isAccountTosBannedError(error)) {
+                throw error; // Circuit-break immediately; never rotate to another account
+            }
             if (isRateLimitError(error)) {
                 // Rate limited - already marked, notify strategy and continue to next account
                 accountManager.notifyRateLimit(account, model);

@@ -142,7 +142,71 @@ export function extractVerificationUrl(errorText) {
  */
 export function isAccountBanned(errorText) {
     const lower = (errorText || '').toLowerCase();
-    return lower.includes('has been disabled') && lower.includes('violation of terms of service');
+    return (lower.includes('has been disabled') && lower.includes('violation of terms of service')) ||
+        lower.includes('tos_violation') ||
+        lower.includes('terms of service violation');
+}
+
+export function isWafFilterError(error) {
+    return String(error?.message || '').startsWith('WAF_CONTENT_FILTER:');
+}
+
+export function isAccountTosBannedError(error) {
+    return String(error?.message || '').startsWith('ACCOUNT_TOS_BANNED:');
+}
+
+/**
+ * Detect opaque bare 429 RESOURCE_EXHAUSTED responses produced by upstream
+ * content filtering rather than real quota or model capacity exhaustion.
+ *
+ * Unlike real quota/capacity 429s, content-filter 429s carry no Retry-After /
+ * x-ratelimit-* headers, no reset delay, and no details/ErrorInfo/RetryInfo.
+ * Rotating accounts on these replays the same trigger payload across the pool.
+ *
+ * @param {Response} response - HTTP Response object
+ * @param {string} errorText - Response body text
+ * @param {number|null} resetMs - Parsed reset time in ms (must be null)
+ * @param {number} [elapsedMs] - Request round-trip time in ms
+ * @returns {boolean} True if response matches bare content-filter 429
+ */
+export function isBareWaf429(response, errorText, resetMs, elapsedMs) {
+    if (String(process.env.ANTIGRAVITY_DISABLE_WAF_429_BREAKER || '') === '1') return false;
+    if (!response || response.status !== 429) return false;
+    if (resetMs !== null && resetMs !== undefined) return false;
+
+    const rawMax = Number(process.env.ANTIGRAVITY_WAF_429_MAX_ELAPSED_MS);
+    const maxElapsedMs = Number.isFinite(rawMax)
+        ? Math.min(60000, Math.max(500, Math.round(rawMax)))
+        : 15000;
+    if (typeof elapsedMs === 'number' && elapsedMs > maxElapsedMs) return false;
+
+    if (typeof response.headers?.get === 'function') {
+        if (
+            response.headers.get('retry-after') ||
+            response.headers.get('x-ratelimit-reset') ||
+            response.headers.get('x-ratelimit-reset-after')
+        ) {
+            return false;
+        }
+    }
+
+    const raw = String(errorText || '').trim();
+    if (!raw) return false;
+    if (/MODEL_CAPACITY_EXHAUSTED|QUOTA_EXHAUSTED|RATE_LIMIT_EXCEEDED|quotaResetDelay|quotaResetTimeStamp|ErrorInfo|RetryInfo/i.test(raw)) {
+        return false;
+    }
+
+    try {
+        const parsed = JSON.parse(raw);
+        const err = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+        if (!err || typeof err !== 'object') return false;
+        if (Number(err.code) !== 429) return false;
+        if (String(err.status || '').toUpperCase() !== 'RESOURCE_EXHAUSTED') return false;
+        if (Array.isArray(err.details) && err.details.length > 0) return false;
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**

@@ -16,6 +16,7 @@ import {
 import { logger } from '../utils/logger.js';
 import { throttledFetch } from '../utils/helpers.js';
 import { recordModels } from './model-registry.js';
+import { isAccountBanned } from './rate-limit-state.js';
 
 // Model validation cache
 const modelCache = {
@@ -132,11 +133,8 @@ export async function fetchAvailableModels(token, projectId = null) {
                 const errorText = await response.text();
                 logger.warn(`[CloudCode] fetchAvailableModels error at ${endpoint}: ${response.status}`);
                 // Detect permanent ToS ban — no point trying other endpoints
-                if (response.status === 403) {
-                    const lower = (errorText || '').toLowerCase();
-                    if (lower.includes('has been disabled') && lower.includes('violation of terms of service')) {
-                        throw new Error(`ACCOUNT_BANNED: ${errorText}`);
-                    }
+                if (isAccountBanned(errorText)) {
+                    throw new Error(`ACCOUNT_BANNED: ${errorText}`);
                 }
                 continue;
             }
@@ -235,11 +233,8 @@ export async function getSubscriptionTier(token) {
                 const errorText = await response.text().catch(() => '');
                 logger.warn(`[CloudCode] loadCodeAssist error at ${endpoint}: ${response.status}`);
                 // Detect permanent ToS ban — no point trying other endpoints
-                if (response.status === 403) {
-                    const lower = (errorText || '').toLowerCase();
-                    if (lower.includes('has been disabled') && lower.includes('violation of terms of service')) {
-                        throw new Error(`ACCOUNT_BANNED: ${errorText}`);
-                    }
+                if (isAccountBanned(errorText)) {
+                    throw new Error(`ACCOUNT_BANNED: ${errorText}`);
                 }
                 continue;
             }
@@ -299,6 +294,9 @@ export async function getSubscriptionTier(token) {
 
             return { tier, projectId };
         } catch (error) {
+            if (error?.message?.startsWith('ACCOUNT_BANNED:')) {
+                throw error;
+            }
             logger.warn(`[CloudCode] loadCodeAssist failed at ${endpoint}:`, error.message);
         }
     }
@@ -341,7 +339,10 @@ async function populateModelCache(token, projectId = null) {
             }
         } catch (error) {
             logger.warn(`[CloudCode] Failed to populate model cache: ${error.message}`);
-            // Don't throw - validation should degrade gracefully
+            if (error?.message?.startsWith('ACCOUNT_BANNED:')) {
+                throw error;
+            }
+            // Don't throw - transient validation errors should degrade gracefully
         } finally {
             modelCache.fetchPromise = null;
         }
@@ -371,6 +372,9 @@ export async function isValidModel(modelId, token, projectId = null) {
         // Cache empty (fetch failed) - fail open, let API validate
         return true;
     } catch (error) {
+        if (error?.message?.startsWith('ACCOUNT_BANNED:')) {
+            throw error;
+        }
         logger.debug(`[CloudCode] Model validation error: ${error.message}`);
         // Fail open - let the API validate
         return true;
