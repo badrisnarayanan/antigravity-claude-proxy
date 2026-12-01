@@ -9,6 +9,19 @@
 | `/v1/account-quotas` | GET    | Each account's 5-hour and weekly quota per model group (see below)    |
 | `/refresh-token`     | POST   | Force token refresh                                                   |
 
+## agy backend
+
+With the [agy backend](agy-backend.md) selected, `/v1/messages` and `/v1/models` are answered by agy, `/health` reports agy's version and sign-in, and the account pool endpoints (`/account-limits`, `/v1/account-quotas`, `/api/account-quotas`) return no accounts and do not contact Google. The dashboard's routes are:
+
+| Endpoint | Method | Description |
+| --- | --- | --- |
+| `/api/backend` | GET, POST | Read or set the backend (`{"backend": "agy"}`) |
+| `/api/agy/status` | GET | agy version and sign-in (`?refresh=true` checks again) |
+| `/api/agy/models` | GET | The account's models, the default and any missing choice |
+| `/api/agy/quota` | GET | Remaining quota by model group |
+| `/api/agy/settings` | POST | `model` and `effort` |
+| `/api/agy/login`, `/api/agy/login/complete`, `/api/agy/login/cancel`, `/api/agy/logout` | POST | Sign in with a pasted code, or out |
+
 ## `GET /v1/account-quotas`
 
 Reports each account's quota pools: the 5-hour and the weekly window of each model group, as Google's `retrieveUserQuotaSummary` gives them. Unlike `/account-limits`, it is under `/v1`, so the API key (`Authorization: Bearer <key>` or `x-api-key`) protects it, and it does not need the web UI password.

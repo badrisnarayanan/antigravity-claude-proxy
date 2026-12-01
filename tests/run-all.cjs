@@ -52,7 +52,9 @@ const tests = [
     { name: 'Version Detection', file: 'test-version-detection.js' },
     { name: 'Usage Stats & Model Tracking', file: 'test-usage-stats.js' },
     { name: 'CLI Launch (#409)', file: 'test-cli-launch.cjs' },
-    { name: 'Network Errors & DNS Order (#384)', file: 'test-network-errors.cjs' }
+    { name: 'Network Errors & DNS Order (#384)', file: 'test-network-errors.cjs' },
+    { name: 'agy Backend (fake agy)', file: 'test-agy-backend.cjs' },
+    { name: 'agy Backend Server (fake agy)', file: 'test-agy-server.cjs' }
 ];
 
 async function runTest(test) {

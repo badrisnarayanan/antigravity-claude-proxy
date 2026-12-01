@@ -8,6 +8,7 @@
 - [Rate Limiting (429)](#rate-limiting-429)
 - [Account Shows as "Invalid"](#account-shows-as-invalid)
 - [403 Permission Denied / VALIDATION_REQUIRED](#403-permission-denied--validation_required)
+- [agy backend errors](agy-backend.md#troubleshooting)
 
 ---
 

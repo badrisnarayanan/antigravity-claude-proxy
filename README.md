@@ -303,10 +303,27 @@ Without this, the WebUI's Claude CLI tab won't be able to read or write your Cla
 
 ---
 
+## agy Backend (Optional)
+
+Instead of Cloud Code and the account pool, the proxy can answer through Google's Antigravity CLI with a single account. It is off by default.
+
+```bash
+acc backend agy
+```
+
+```bash
+acc agy login
+```
+
+In the dashboard, use the **Cloud Code / agy** switch in the top bar and sign in on the **Accounts** page. Switch back with `acc backend cloudcode`. The pages then show the agy account, its quota and its models, and **Settings > Claude CLI** offers an agy preset. Read [agy Backend](docs/agy-backend.md) first: it has no web search, and it adds to the risk of a ban.
+
+---
+
 ## Documentation
 
 - [Available Models](docs/models.md)
 - [Multi-Account Load Balancing](docs/load-balancing.md)
+- [agy Backend (Antigravity CLI)](docs/agy-backend.md)
 - [Web Management Console](docs/web-console.md)
 - [Advanced Configuration](docs/configuration.md)
 - [macOS Menu Bar App](docs/menubar-app.md)

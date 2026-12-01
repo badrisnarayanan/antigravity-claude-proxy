@@ -10,6 +10,18 @@ npm start
 npm test
 ```
 
+The agy backend tests start their own server and use a fake `agy`, so they need neither a running server nor a Google account:
+
+```bash
+node tests/test-agy-backend.cjs
+```
+
+```bash
+node tests/test-agy-server.cjs
+```
+
+Tests that call a server use port 8080; set `TEST_PORT` to point them at another one.
+
 Individual tests:
 
 ```bash
