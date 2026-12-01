@@ -30,6 +30,7 @@ The proxy supports the following environment variables:
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_THINK` | Maximum LRU entries kept in the thinking-family signature cache | `10000` |
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_TEXT` | Maximum LRU entries kept for Gemini signatures that arrive on a reply's final text part | `10000` |
 | `ANTIGRAVITY_DISABLE_THINKING_RECOVERY` | Set to `1` to skip synthetic tool-loop recovery message injection on Gemini models | `0` |
+| `ANTIGRAVITY_CLOAK_MODE` | System instruction sent to Google: `strip` (Antigravity identity line only), `neutral` (a plain assistant line), `none` (no system instruction) or `legacy` (the old `[ignore]` wrapper, which Google has answered with a bare 429 since 2026-11-30). Unknown values fall back to `strip`. Also settable as `cloakMode` in config.json | `strip` |
 
 ### Setting Environment Variables
 
