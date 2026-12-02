@@ -6,6 +6,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { logger } from '../utils/logger.js';
 import { AGY_AGENT_NAME, AGY_SEARCH_AGENT_NAME, AGY_TOOL_SERVER, AGY_TOOL_TIMEOUT_SECONDS } from './constants.js';
 
 const KEEP_LOGS_MS = 24 * 60 * 60 * 1000;
@@ -67,7 +68,13 @@ function removeOldLogs(logDir) {
         const file = path.join(logDir, name);
         // `force` covers a file another proxy removed meanwhile.
         const stats = fs.statSync(file, { throwIfNoEntry: false });
-        if (stats && Date.now() - stats.mtimeMs > KEEP_LOGS_MS) fs.rmSync(file, { force: true });
+        if (!stats || Date.now() - stats.mtimeMs <= KEEP_LOGS_MS) continue;
+        try {
+            fs.rmSync(file, { force: true });
+        } catch (error) {
+            // Windows refuses to delete a log another running proxy's agy still has open.
+            logger.debug(`[Agy] Kept the old log ${name}: ${error.message}`);
+        }
     }
 }
 

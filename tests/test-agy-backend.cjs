@@ -803,6 +803,44 @@ async function runTests() {
         assert(list.object === 'list' && list.data[0].id === 'gemini-4-hydrogen-low', JSON.stringify(list));
     });
 
+    await test('requests that arrive together share one read of the model list', async () => {
+        const { config } = await import('../src/config.js');
+        config.agy.modelsCacheSeconds = 0.01;
+        try {
+            await sleep(30);
+            const mark = journal().length;
+            await Promise.all([account.listModels(), account.listModels(), account.getModelChoice()]);
+            assert(entries(mark, 'models').length === 1, `${entries(mark, 'models').length} reads`);
+        } finally {
+            config.agy.modelsCacheSeconds = 600;
+        }
+    });
+
+    await test('a failed sign-in does not mark the account as changed', async () => {
+        const { accountStamp } = await import('../src/agy/binary.js');
+        await account.startLogin();
+        const before = accountStamp();
+        await sleep(5);
+        const error = await failure(account.finishLogin('wrong'));
+        assert(/invalid_grant/.test(error.message), error.message);
+        assert(accountStamp() === before, 'the marker changed');
+    });
+
+    await test('web search results in the history reach agy as readable lines', async () => {
+        const { newSessionPrompt } = await import('../src/agy/prompt-builder.js');
+        const prompt = newSessionPrompt([
+            { role: 'user', content: 'search' },
+            { role: 'assistant', content: [
+                { type: 'server_tool_use', id: 'srv_1', name: 'web_search', input: { query: 'node' } },
+                { type: 'web_search_tool_result', tool_use_id: 'srv_1', content: [{ type: 'web_search_result', title: 'Node.js', url: 'https://nodejs.org/' }] },
+                { type: 'text', text: 'Node is at v26.' }
+            ] },
+            { role: 'user', content: 'thanks' }
+        ], 'system');
+        const text = prompt.map(b => b.text || '').join('\n');
+        assert(text.includes('- Node.js: https://nodejs.org/'), text);
+    });
+
     await test('the last model list that worked is kept while agy models fails', async () => {
         const { config } = await import('../src/config.js');
         const failFile = path.join(STATE, 'models-fail');
@@ -934,6 +972,46 @@ async function runTests() {
             assert(/must not be/.test(error.message), error.message);
         } finally {
             process.env.AGY_GEMINI_DIR = before;
+        }
+    });
+
+    await test('on Windows agy is found in the installer folder, and only as an .exe', async () => {
+        const fs = require('fs');
+        const os = require('os');
+        const path = require('path');
+        const { findAgyBinary } = await import('../src/agy/binary.js');
+        const local = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-'));
+        const bin = path.join(local, 'agy', 'bin');
+        fs.mkdirSync(bin, { recursive: true });
+        const saved = { platform: Object.getOwnPropertyDescriptor(process, 'platform'), path: process.env.PATH, local: process.env.LOCALAPPDATA, bin: process.env.AGY_BIN };
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            process.env.PATH = '';
+            process.env.LOCALAPPDATA = local;
+            delete process.env.AGY_BIN;
+            fs.writeFileSync(path.join(bin, 'agy.cmd'), '');
+            fs.chmodSync(path.join(bin, 'agy.cmd'), 0o755);
+            assert(findAgyBinary() === null, 'a .cmd cannot be started without a shell');
+            fs.writeFileSync(path.join(bin, 'agy.exe'), '');
+            fs.chmodSync(path.join(bin, 'agy.exe'), 0o755);
+            assert(findAgyBinary() === path.join(bin, 'agy.exe'), String(findAgyBinary()));
+        } finally {
+            Object.defineProperty(process, 'platform', saved.platform);
+            for (const [key, value] of [['PATH', saved.path], ['LOCALAPPDATA', saved.local], ['AGY_BIN', saved.bin]]) {
+                if (value === undefined) delete process.env[key]; else process.env[key] = value;
+            }
+            fs.rmSync(local, { recursive: true, force: true });
+        }
+    });
+
+    await test('other sign-in variables are removed whatever their case', async () => {
+        const { agyEnv } = await import('../src/agy/binary.js');
+        process.env.gemini_api_key = 'x';
+        try {
+            const env = agyEnv();
+            assert(!Object.keys(env).some(name => name.toUpperCase() === 'GEMINI_API_KEY'), 'still there');
+        } finally {
+            delete process.env.gemini_api_key;
         }
     });
 

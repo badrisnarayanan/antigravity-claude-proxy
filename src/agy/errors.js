@@ -20,11 +20,15 @@ export class AgyError extends AntigravityError {
 // Setup problems answer 400, so Claude Code shows them at once instead of retrying.
 const setupError = (message, code) => new AgyError(message, { code, errorType: 'invalid_request_error', statusCode: 400 });
 
+const INSTALL_COMMAND = process.platform === 'win32'
+    ? 'irm https://antigravity.google/cli/install.ps1 | iex'
+    : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+
 export function agyNotInstalledError(detail) {
     return setupError(
         `The agy backend needs Google's Antigravity CLI (agy), which was not found${detail ? ` (${detail})` : ''}. `
-        + 'Install it with: curl -fsSL https://antigravity.google/cli/install.sh | bash '
-        + '(other systems: https://antigravity.google/docs/cli). Then sign in with: acc agy login. '
+        + `Install it with: ${INSTALL_COMMAND} `
+        + '(other systems: https://antigravity.google/docs/cli), or set AGY_BIN to its path. Then sign in with: acc agy login. '
         + 'Or switch back with: acc backend cloudcode.',
         'AGY_NOT_INSTALLED'
     );

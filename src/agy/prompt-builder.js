@@ -112,6 +112,9 @@ function addContent(parts, blocks) {
                 // A tool loaded on demand (Claude Code's ToolSearch).
                 parts.text(`The tool ${block.tool_name} is loaded now. Call it as ${AGY_TOOL_PREFIX}${aliasFor(block.tool_name)}.`);
                 break;
+            case 'web_search_result':
+                parts.text(`- ${block.title || block.url}: ${block.url}`);
+                break;
             case 'tool_result':
             case 'web_search_tool_result':
                 parts.text(`<tool_result id="${block.tool_use_id}"${block.is_error ? ' is_error="true"' : ''}>`);

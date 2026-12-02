@@ -31,6 +31,13 @@ function isExecutableFile(file) {
     }
 }
 
+/** Where the installer puts agy: ~/.local/bin, or %LOCALAPPDATA%\\agy\\bin on Windows. */
+function installerFolders() {
+    if (process.platform !== 'win32') return [path.join(os.homedir(), '.local', 'bin')];
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    return [path.join(local, 'agy', 'bin'), path.join(os.homedir(), '.local', 'bin')];
+}
+
 /**
  * Path of the agy program, or null. AGY_BIN or config `agy.binary` win; else
  * PATH, then the installer's folder (a service often runs with a short PATH).
@@ -40,8 +47,9 @@ export function findAgyBinary() {
     const configured = process.env.AGY_BIN || config.agy?.binary;
     if (configured) return isExecutableFile(configured) ? path.resolve(configured) : null;
 
-    const names = process.platform === 'win32' ? ['agy.exe', 'agy.cmd'] : ['agy'];
-    const folders = [...(process.env.PATH || '').split(path.delimiter), path.join(os.homedir(), '.local', 'bin')];
+    // Windows can only start the .exe the installer writes (a .cmd needs a shell).
+    const names = process.platform === 'win32' ? ['agy.exe'] : ['agy'];
+    const folders = [...(process.env.PATH || '').split(path.delimiter), ...installerFolders()];
     for (const folder of folders.filter(Boolean)) {
         for (const name of names) {
             const candidate = path.join(folder, name);
@@ -72,7 +80,9 @@ export async function getAgyVersion(binary) {
 export function getAgyHome() {
     const chosen = process.env.AGY_GEMINI_DIR;
     if (!chosen) return path.join(os.homedir(), '.config', 'antigravity-proxy', 'agy');
-    if (path.resolve(chosen) === path.join(os.homedir(), '.gemini')) {
+    // Windows and macOS paths differ only in case.
+    const same = (a, b) => (process.platform === 'linux' ? a === b : a.toLowerCase() === b.toLowerCase());
+    if (same(path.resolve(chosen), path.join(os.homedir(), '.gemini'))) {
         throw agySetupError('AGY_GEMINI_DIR must not be ~/.gemini: the proxy would change the settings of your own agy. Use a folder only the proxy uses.');
     }
     return chosen;
@@ -110,6 +120,10 @@ export function agyEnv(extra = {}) {
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
         ...extra
     };
-    for (const name of OTHER_AUTH_VARIABLES) delete env[name];
+    // Windows names its variables without regard to case.
+    const unwanted = new Set(OTHER_AUTH_VARIABLES.map(name => name.toUpperCase()));
+    for (const name of Object.keys(env)) {
+        if (unwanted.has(name.toUpperCase())) delete env[name];
+    }
     return env;
 }

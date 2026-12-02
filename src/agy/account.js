@@ -29,6 +29,8 @@ let statusCache = null;
 let modelsCache = null;
 let quotaCache = null;
 let pendingLogin = null;
+let modelsRefresh = null;
+let quotaRefresh = null;
 
 function requireBinary() {
     const binary = findAgyBinary();
@@ -132,7 +134,13 @@ export async function getModelChoice() {
  */
 async function refreshModels() {
     const due = !modelsCache || Date.now() - modelsCache.at > modelsCacheMs();
-    if (!due || (modelsCache?.retryAt > Date.now())) return;
+    if (!due || (modelsCache?.retryAt > Date.now())) return modelsCache;
+    // Requests that arrive while the list is being read share that one read.
+    modelsRefresh ||= readModelList().finally(() => { modelsRefresh = null; });
+    return modelsRefresh;
+}
+
+async function readModelList() {
     try {
         modelsCache = { at: Date.now(), models: await readModels(), stale: false, retryAt: 0 };
     } catch (error) {
@@ -144,16 +152,19 @@ async function refreshModels() {
         if (!modelsCache.stale) logger.warn(`[Agy] Could not read the model list; using the last one that worked: ${failure.message}`);
         modelsCache = { ...modelsCache, stale: true, retryAt: Date.now() + MODELS_RETRY_MS };
     }
+    return modelsCache;
 }
 
 /** The models in the format of GET /v1/models. */
 export async function listModels() {
     forgetStaleAccount();
-    await refreshModels();
+    // The sign-in can change while the list is read, which empties the cache.
+    const list = await refreshModels();
+    if (!list) throw new AgyError('agy returned no model list');
     return {
         object: 'list',
-        data: modelsCache.models.map(({ id, name }) => ({
-            id, object: 'model', created: Math.floor(modelsCache.at / 1000), owned_by: 'google', description: name
+        data: list.models.map(({ id, name }) => ({
+            id, object: 'model', created: Math.floor(list.at / 1000), owned_by: 'google', description: name
         }))
     };
 }
@@ -193,11 +204,14 @@ async function readQuota() {
  */
 export async function getQuota() {
     forgetStaleAccount();
-    if (!quotaCache || Date.now() - quotaCache.at >= QUOTA_CACHE_MS) {
-        const groups = await readQuota();
-        quotaCache = { at: Date.now(), groups };
+    let cached = quotaCache;
+    if (!cached || Date.now() - cached.at >= QUOTA_CACHE_MS) {
+        quotaRefresh ||= readQuota()
+            .then((groups) => { quotaCache = { at: Date.now(), groups }; return quotaCache; })
+            .finally(() => { quotaRefresh = null; });
+        cached = await quotaRefresh;
     }
-    return { fetchedAt: new Date(quotaCache.at).toISOString(), groups: quotaCache.groups };
+    return { fetchedAt: new Date(cached.at).toISOString(), groups: cached.groups };
 }
 
 /** Check and normalise the agy settings a user may change. */
@@ -275,11 +289,11 @@ export async function finishLogin(code) {
         cancelLogin();
         throw new AgyError('agy did not finish the sign-in in time. Start it again.');
     }
-    markAccountChanged();
     if (result.code !== 0) {
         const lastLine = result.output.trim().split('\n').pop() || `exit code ${result.code}`;
         throw agyInvalidRequest(`Sign-in failed: ${lastLine.slice(-300)}`);
     }
+    markAccountChanged();
 }
 
 export async function logout() {

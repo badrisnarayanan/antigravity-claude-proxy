@@ -11,11 +11,23 @@ account.
 
 ## Set up
 
-1. Install agy 1.5.21 or newer (the version this was tested with):
+1. Install agy 1.5.21 or newer (the version this was tested with). agy is a
+   separate program that the proxy does not bundle, so the agy backend needs it
+   installed on the same machine; the default Cloud Code backend does not.
 
    ```bash
    curl -fsSL https://antigravity.google/cli/install.sh | bash
    ```
+
+   On Windows (PowerShell):
+
+   ```powershell
+   irm https://antigravity.google/cli/install.ps1 | iex
+   ```
+
+   The proxy finds agy on `PATH`, then in the installer's folder
+   (`~/.local/bin`, or `%LOCALAPPDATA%\agy\bin` on Windows). Set `AGY_BIN` or
+   `agy.binary` when it is somewhere else.
 
    The proxy turns off agy's auto-update while it runs agy. Update with
    `agy update`.
