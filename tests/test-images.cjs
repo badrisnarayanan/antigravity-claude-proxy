@@ -11,9 +11,12 @@ const path = require('path');
 const { streamRequest, analyzeContent } = require('./helpers/http-client.cjs');
 const { getTestModels, getModelConfig, familySupportsThinking } = require('./helpers/test-models.cjs');
 
-// Load test image from disk
+// Load test image from disk, or fall back to an embedded 1x1 JPEG if the fixture file was removed
 const TEST_IMAGE_PATH = path.join(__dirname, 'utils', 'test_image.jpeg');
-const TEST_IMAGE_BASE64 = fs.readFileSync(TEST_IMAGE_PATH).toString('base64');
+const FALLBACK_JPEG_BASE64 = '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=';
+const TEST_IMAGE_BASE64 = fs.existsSync(TEST_IMAGE_PATH)
+    ? fs.readFileSync(TEST_IMAGE_PATH).toString('base64')
+    : FALLBACK_JPEG_BASE64;
 
 async function runTestsForModel(family, model) {
     console.log('='.repeat(60));

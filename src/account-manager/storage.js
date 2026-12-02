@@ -94,7 +94,11 @@ export function loadDefaultAccount(dbPath) {
             return { accounts: [account], tokenCache };
         }
     } catch (error) {
-        logger.error('[AccountManager] Failed to load default account:', error.message);
+        if (error.code === 'SQLITE_CANTOPEN') {
+            logger.info('[AccountManager] Local Antigravity database not found. Add accounts via WebUI or CLI.');
+        } else {
+            logger.error('[AccountManager] Failed to load default account:', error.message);
+        }
     }
 
     return { accounts: [], tokenCache: new Map() };

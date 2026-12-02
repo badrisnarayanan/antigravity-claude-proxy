@@ -268,6 +268,7 @@ export function mountWebUI(app, dirname, accountManager) {
      */
     app.get('/api/accounts', async (req, res) => {
         try {
+            await accountManager.initialize();
             const status = accountManager.getStatus();
             res.json({
                 status: 'ok',
@@ -690,6 +691,7 @@ export function mountWebUI(app, dirname, accountManager) {
      */
     app.get('/api/settings', async (req, res) => {
         try {
+            await accountManager.initialize();
             const settings = accountManager.getSettings ? accountManager.getSettings() : {};
             res.json({
                 status: 'ok',
@@ -1084,6 +1086,8 @@ export function mountWebUI(app, dirname, accountManager) {
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache');
         res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
 
         const sendLog = (log) => {
             res.write(`data: ${JSON.stringify(log)}\n\n`);
@@ -1116,7 +1120,7 @@ export function mountWebUI(app, dirname, accountManager) {
      * GET /api/strategy/health - Get strategy health data for the inspector panel
      * Only available when devMode is enabled
      */
-    app.get('/api/strategy/health', (req, res) => {
+    app.get('/api/strategy/health', async (req, res) => {
         try {
             if (!config.devMode) {
                 return res.status(403).json({
@@ -1125,6 +1129,7 @@ export function mountWebUI(app, dirname, accountManager) {
                 });
             }
 
+            await accountManager.initialize();
             const healthData = accountManager.getStrategyHealthData();
             res.json({
                 status: 'ok',

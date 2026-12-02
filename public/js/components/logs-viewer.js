@@ -65,7 +65,17 @@ window.Components.logsViewer = () => ({
     },
 
     startLogStream() {
-        if (this.eventSource) this.eventSource.close();
+        if (this._reconnectTimer) {
+            clearTimeout(this._reconnectTimer);
+            this._reconnectTimer = null;
+        }
+        if (this.eventSource) {
+            this.eventSource.close();
+            this.eventSource = null;
+        }
+
+        // Reset logs before subscribing with history=true to avoid duplicates on reconnect
+        this.logs = [];
 
         const password = Alpine.store('global').webuiPassword;
         const url = password
@@ -94,8 +104,28 @@ window.Components.logsViewer = () => ({
 
         this.eventSource.onerror = () => {
             if (window.UILogger) window.UILogger.debug('Log stream disconnected, reconnecting...');
-            setTimeout(() => this.startLogStream(), 3000);
+            if (this.eventSource) {
+                this.eventSource.close();
+                this.eventSource = null;
+            }
+            if (!this._reconnectTimer) {
+                this._reconnectTimer = setTimeout(() => {
+                    this._reconnectTimer = null;
+                    this.startLogStream();
+                }, 3000);
+            }
         };
+    },
+
+    destroy() {
+        if (this._reconnectTimer) {
+            clearTimeout(this._reconnectTimer);
+            this._reconnectTimer = null;
+        }
+        if (this.eventSource) {
+            this.eventSource.close();
+            this.eventSource = null;
+        }
     },
 
     scrollToBottom() {
