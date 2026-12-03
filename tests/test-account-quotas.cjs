@@ -214,6 +214,27 @@ async function runTests() {
         assertEqual(reply.accounts[0].error, 'HTTP 429');
     });
 
+    await test('models: sorted keys when the list is fresh, null when unknown or stale, read live past the cache', async () => {
+        const { MODEL_LIST_MAX_AGE_MS } = await import('../src/constants.js');
+        const fresh = () => new Date().toISOString();
+        const stale = () => new Date(Date.now() - MODEL_LIST_MAX_AGE_MS - 60_000).toISOString();
+        const withList = { email: 'a@example.com', quota: { lastChecked: fresh(), models: { 'gemini-b': {}, 'claude-x': {}, 'gemini-a': {} } } };
+        const noQuota = { email: 'b@example.com' };
+        const empty = { email: 'c@example.com', quota: { lastChecked: fresh(), models: {} } };
+        const disabled = { email: 'd@example.com', enabled: false, quota: { lastChecked: fresh(), models: { z: {}, y: {} } } };
+        const invalid = { email: 'e@example.com', isInvalid: true, quota: { lastChecked: fresh(), models: {} } };
+        const old = { email: 'f@example.com', quota: { lastChecked: stale(), models: { m: {} } } };
+        const unchecked = { email: 'g@example.com', quota: { models: { m: {} } } };
+        const { reporter, calls } = setup([withList, noQuota, empty, disabled, invalid, old, unchecked]);
+        let reply = await reporter.getAccountQuotas();
+        assertEqual(reply.accounts.map(a => a.models), [['claude-x', 'gemini-a', 'gemini-b'], null, null, ['y', 'z'], null, null, null]);
+
+        withList.quota.models = { 'gemini-4-neon-pro': {} };
+        reply = await reporter.getAccountQuotas();
+        assertEqual(reply.accounts[0].models, ['gemini-4-neon-pro'], 'new list despite cached quota');
+        assertEqual(calls.length, 5, 'quota still served from cache');
+    });
+
     console.log('\n' + '═'.repeat(60));
     console.log(`Tests completed: ${passed} passed, ${failed} failed`);
 

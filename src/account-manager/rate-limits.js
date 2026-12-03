@@ -17,7 +17,7 @@ import { logger } from '../utils/logger.js';
  * @param {Object} account
  * @returns {boolean} True if the account has a non-empty, recent model list
  */
-function hasModelList(account) {
+export function hasModelList(account) {
     const models = account?.quota?.models;
     if (!models || Object.keys(models).length === 0) return false;
     const checkedAt = new Date(account.quota.lastChecked || 0).getTime();
