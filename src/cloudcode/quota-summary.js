@@ -7,6 +7,7 @@
  */
 
 import { ANTIGRAVITY_ENDPOINT_FALLBACKS, ANTIGRAVITY_HEADERS } from '../constants.js';
+import { hasModelList } from '../account-manager/rate-limits.js';
 import { throttledFetch } from '../utils/helpers.js';
 import { logger } from '../utils/logger.js';
 
@@ -110,6 +111,17 @@ function shortError(error) {
 }
 
 /**
+ * Sorted model ids an account serves, or null when the list is unknown.
+ * Read when the reply is built, never cached with the quota: the catalog refreshes on its own.
+ * Same rule as routing (hasModelList): a missing, empty, stale or never-checked list means unknown.
+ * @param {Object} account
+ * @returns {string[]|null}
+ */
+function modelList(account) {
+    return hasModelList(account) ? Object.keys(account.quota.models).sort() : null;
+}
+
+/**
  * Create a reporter that builds the GET /v1/account-quotas reply, caching
  * each account's result for the TTL so frequent polls cost one Google call
  * per account per TTL.
@@ -146,11 +158,11 @@ export function createAccountQuotaReporter({
             enabled: account.enabled !== false
         };
         if (!base.enabled) {
-            return { ...base, status: 'disabled', tier: null, groups: [] };
+            return { ...base, status: 'disabled', tier: null, groups: [], models: modelList(account) };
         }
         const tier = account.subscription?.tier ?? null;
         if (account.isInvalid) {
-            return { ...base, status: 'invalid', tier, error: shortError(account.invalidReason || 'Invalid account'), groups: [] };
+            return { ...base, status: 'invalid', tier, error: shortError(account.invalidReason || 'Invalid account'), groups: [], models: modelList(account) };
         }
 
         let entry = cache.get(account.email);
@@ -158,13 +170,15 @@ export function createAccountQuotaReporter({
             entry = { at: now(), promise: load(account) };
             cache.set(account.email, entry);
         }
-        // Re-read the tier: resolving the project may have detected it
+        // Re-read the tier and the list: resolving the project may have detected the tier,
+        // and a cold-cache fetch can outlast a catalog refresh
         return entry.promise.then(({ status, error, groups }) => ({
             ...base,
             status,
             tier: account.subscription?.tier ?? null,
             ...(error === undefined ? {} : { error }),
-            groups
+            groups,
+            models: modelList(account)
         }));
     }
 
