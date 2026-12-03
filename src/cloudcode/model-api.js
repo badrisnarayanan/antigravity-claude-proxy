@@ -16,6 +16,7 @@ import {
 import { logger } from '../utils/logger.js';
 import { throttledFetch } from '../utils/helpers.js';
 import { recordModels } from './model-registry.js';
+import { fetchQuotaSummary, mapQuotaSummary } from './quota-summary.js';
 
 // Model validation cache
 const modelCache = {
@@ -151,15 +152,86 @@ export async function fetchAvailableModels(token, projectId = null) {
 }
 
 /**
+ * Pick the effective pool quota for third-party (Claude/GPT) models from
+ * mapped retrieveUserQuotaSummary groups.
+ *
+ * Uses the 5-hour window to match the per-model quotaInfo cadence shown for
+ * Gemini models, unless the weekly pool is already exhausted (0%) or the
+ * 5-hour window is absent.
+ *
+ * @param {Array<{id: string|null, name: string|null, windows: Object}>} groups
+ * @returns {{remainingFraction: number, resetTime: string|null}|null}
+ */
+function pickThirdPartyPoolQuota(groups) {
+    if (!Array.isArray(groups)) return null;
+    const group = groups.find((g) => g?.id === '3p')
+        || groups.find((g) => typeof g?.name === 'string' && /claude/i.test(g.name));
+    if (!group?.windows) return null;
+
+    const { fiveHour, weekly } = group.windows;
+    if (weekly && weekly.remainingFraction === 0) {
+        return { remainingFraction: 0, resetTime: weekly.resetTime ?? null };
+    }
+    if (fiveHour) {
+        return { remainingFraction: fiveHour.remainingFraction, resetTime: fiveHour.resetTime ?? null };
+    }
+    if (weekly) {
+        return { remainingFraction: weekly.remainingFraction, resetTime: weekly.resetTime ?? null };
+    }
+    return null;
+}
+
+/**
+ * Overlay third-party pool quota from retrieveUserQuotaSummary onto Claude
+ * entries in a per-model quota map.
+ *
+ * Cloud Code's fetchAvailableModels leaves per-model quotaInfo on Claude models
+ * stuck at 100% (rolling now+5h) even when the shared "Claude and GPT models"
+ * (3p) pool is depleted. Overlaying the stricter 3p pool quota keeps both the
+ * Models page and quota-aware account routing accurate without ever inflating
+ * a stricter per-model quota.
+ *
+ * @param {Object<string, {remainingFraction: number|null, resetTime: string|null}>} quotas
+ * @param {Array<{id: string|null, name: string|null, windows: Object}>} groups
+ * @returns {Object<string, {remainingFraction: number|null, resetTime: string|null}>}
+ */
+export function applyQuotaSummaryToModels(quotas, groups) {
+    if (!quotas || typeof quotas !== 'object') return quotas;
+    const pool = pickThirdPartyPoolQuota(groups);
+    if (!pool) return quotas;
+
+    const merged = { ...quotas };
+    for (const [modelId, info] of Object.entries(quotas)) {
+        if (getModelFamily(modelId) !== 'claude' || !info) continue;
+        if (info.remainingFraction === null || pool.remainingFraction < info.remainingFraction) {
+            merged[modelId] = {
+                remainingFraction: pool.remainingFraction,
+                resetTime: pool.resetTime ?? info.resetTime ?? null
+            };
+        } else if (pool.remainingFraction === 0 && info.remainingFraction === 0 && pool.resetTime) {
+            merged[modelId] = {
+                remainingFraction: 0,
+                resetTime: pool.resetTime
+            };
+        }
+    }
+    return merged;
+}
+
+/**
  * Get model quotas for an account
  * Extracts quota info (remaining fraction and reset time) for each model
  *
  * @param {string} token - OAuth access token
  * @param {string} [projectId] - Optional project ID for accurate quota info
+ * @param {Object} [deps] - Overridable fetchers (tests)
  * @returns {Promise<Object>} Map of modelId -> { remainingFraction, resetTime }
  */
-export async function getModelQuotas(token, projectId = null) {
-    const data = await fetchAvailableModels(token, projectId);
+export async function getModelQuotas(token, projectId = null, deps = {}) {
+    const fetchModels = deps.fetchAvailableModels || fetchAvailableModels;
+    const fetchSummary = deps.fetchQuotaSummary || fetchQuotaSummary;
+
+    const data = await fetchModels(token, projectId);
     if (!data || !data.models) return {};
     recordModels(data);
 
@@ -174,6 +246,18 @@ export async function getModelQuotas(token, projectId = null) {
                 remainingFraction: modelData.quotaInfo.remainingFraction ?? (modelData.quotaInfo.resetTime ? 0 : null),
                 resetTime: modelData.quotaInfo.resetTime ?? null
             };
+        }
+    }
+
+    // fetchAvailableModels often reports Claude models at 100% even when the shared
+    // 3p (Claude/GPT) pool is depleted; overlay retrieveUserQuotaSummary when available.
+    const hasClaudeModel = Object.keys(quotas).some((modelId) => getModelFamily(modelId) === 'claude');
+    if (projectId && hasClaudeModel) {
+        try {
+            const summary = await fetchSummary(token, projectId);
+            return applyQuotaSummaryToModels(quotas, mapQuotaSummary(summary));
+        } catch (error) {
+            logger.debug(`[CloudCode] Could not overlay quota summary onto Claude models: ${error.message}`);
         }
     }
 
