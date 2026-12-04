@@ -152,12 +152,13 @@ export async function fetchAvailableModels(token, projectId = null) {
 }
 
 /**
- * Pick the effective pool quota for third-party (Claude/GPT) models from
- * mapped retrieveUserQuotaSummary groups.
+ * Pick the most constrained pool quota for third-party (Claude/GPT) models
+ * from mapped retrieveUserQuotaSummary groups.
  *
- * Uses the 5-hour window to match the per-model quotaInfo cadence shown for
- * Gemini models, unless the weekly pool is already exhausted (0%) or the
- * 5-hour window is absent.
+ * Compares the 5-hour and weekly windows and returns the one with the lower
+ * remainingFraction (on a 0% tie, prefers weekly since its reset unblocks the
+ * account; on a non-zero tie, prefers fiveHour). Falls back to whichever window
+ * is present if only one is reported.
  *
  * @param {Array<{id: string|null, name: string|null, windows: Object}>} groups
  * @returns {{remainingFraction: number, resetTime: string|null}|null}
@@ -169,8 +170,16 @@ function pickThirdPartyPoolQuota(groups) {
     if (!group?.windows) return null;
 
     const { fiveHour, weekly } = group.windows;
-    if (weekly && weekly.remainingFraction === 0) {
-        return { remainingFraction: 0, resetTime: weekly.resetTime ?? null };
+    if (fiveHour && weekly) {
+        if (weekly.remainingFraction < fiveHour.remainingFraction) {
+            return { remainingFraction: weekly.remainingFraction, resetTime: weekly.resetTime ?? null };
+        }
+        if (fiveHour.remainingFraction < weekly.remainingFraction) {
+            return { remainingFraction: fiveHour.remainingFraction, resetTime: fiveHour.resetTime ?? null };
+        }
+        // Tie: if both are exhausted (0%), weekly reset is what actually unblocks requests
+        const chosen = weekly.remainingFraction === 0 ? weekly : fiveHour;
+        return { remainingFraction: chosen.remainingFraction, resetTime: chosen.resetTime ?? null };
     }
     if (fiveHour) {
         return { remainingFraction: fiveHour.remainingFraction, resetTime: fiveHour.resetTime ?? null };

@@ -229,20 +229,31 @@ async function runTests() {
         assertEqual(merged['gemini-4-neon-high'], { remainingFraction: 0.73, resetTime: '2026-12-03T04:54:00Z' }, 'Gemini untouched');
     });
 
-    await test('applyQuotaSummaryToModels uses weekly window when weekly 3p pool is exhausted', () => {
+    await test('applyQuotaSummaryToModels uses the more constrained window (weekly < fiveHour and 0% tie)', () => {
         const quotas = {
             'claude-sonnet-5-5-high': { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' }
         };
-        const groups = [{
+        // Non-zero weekly lower than fiveHour -> picks weekly
+        const lowWeekly = applyQuotaSummaryToModels(quotas, [{
             id: '3p',
             name: 'Claude and GPT models',
             windows: {
                 fiveHour: { remainingFraction: 0.84, resetTime: '2026-12-03T04:59:00Z' },
+                weekly: { remainingFraction: 0.13, resetTime: '2026-12-09T14:00:00Z' }
+            }
+        }]);
+        assertEqual(lowWeekly['claude-sonnet-5-5-high'], { remainingFraction: 0.13, resetTime: '2026-12-09T14:00:00Z' });
+
+        // Both exhausted (0% tie) -> prefers weekly resetTime
+        const bothZero = applyQuotaSummaryToModels(quotas, [{
+            id: '3p',
+            name: 'Claude and GPT models',
+            windows: {
+                fiveHour: { remainingFraction: 0, resetTime: '2026-12-03T04:59:00Z' },
                 weekly: { remainingFraction: 0, resetTime: '2026-12-09T14:00:00Z' }
             }
-        }];
-        const merged = applyQuotaSummaryToModels(quotas, groups);
-        assertEqual(merged['claude-sonnet-5-5-high'], { remainingFraction: 0, resetTime: '2026-12-09T14:00:00Z' });
+        }]);
+        assertEqual(bothZero['claude-sonnet-5-5-high'], { remainingFraction: 0, resetTime: '2026-12-09T14:00:00Z' });
     });
 
     await test('applyQuotaSummaryToModels never inflates a stricter per-model Claude quota', () => {
