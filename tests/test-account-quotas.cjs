@@ -14,6 +14,7 @@ async function runTests() {
     console.log('╚══════════════════════════════════════════════════════════════╝\n');
 
     const { mapQuotaSummary, createAccountQuotaReporter } = await import('../src/cloudcode/quota-summary.js');
+    const { applyQuotaSummaryToModels, getModelQuotas } = await import('../src/cloudcode/model-api.js');
 
     let passed = 0;
     let failed = 0;
@@ -212,6 +213,106 @@ async function runTests() {
         const reply = await reporter.getAccountQuotas();
         assertEqual(calls.length, 1);
         assertEqual(reply.accounts[0].error, 'HTTP 429');
+    });
+
+    await test('applyQuotaSummaryToModels overlays 3p 5h pool onto Claude models only', () => {
+        const quotas = {
+            'claude-sonnet-5-5-high': { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' },
+            'claude-opus-5-5-high': { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' },
+            'gemini-4-neon-high': { remainingFraction: 0.73, resetTime: '2026-12-03T04:54:00Z' }
+        };
+        const groups = mapQuotaSummary(SUMMARY);
+        const merged = applyQuotaSummaryToModels(quotas, groups);
+
+        assertEqual(merged['claude-sonnet-5-5-high'], { remainingFraction: 0.25, resetTime: '2026-11-21T14:22:04Z' });
+        assertEqual(merged['claude-opus-5-5-high'], { remainingFraction: 0.25, resetTime: '2026-11-21T14:22:04Z' });
+        assertEqual(merged['gemini-4-neon-high'], { remainingFraction: 0.73, resetTime: '2026-12-03T04:54:00Z' }, 'Gemini untouched');
+    });
+
+    await test('applyQuotaSummaryToModels uses the more constrained window (weekly < fiveHour and 0% tie)', () => {
+        const quotas = {
+            'claude-sonnet-5-5-high': { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' }
+        };
+        // Non-zero weekly lower than fiveHour -> picks weekly
+        const lowWeekly = applyQuotaSummaryToModels(quotas, [{
+            id: '3p',
+            name: 'Claude and GPT models',
+            windows: {
+                fiveHour: { remainingFraction: 0.84, resetTime: '2026-12-03T04:59:00Z' },
+                weekly: { remainingFraction: 0.13, resetTime: '2026-12-09T14:00:00Z' }
+            }
+        }]);
+        assertEqual(lowWeekly['claude-sonnet-5-5-high'], { remainingFraction: 0.13, resetTime: '2026-12-09T14:00:00Z' });
+
+        // Both exhausted (0% tie) -> prefers weekly resetTime
+        const bothZero = applyQuotaSummaryToModels(quotas, [{
+            id: '3p',
+            name: 'Claude and GPT models',
+            windows: {
+                fiveHour: { remainingFraction: 0, resetTime: '2026-12-03T04:59:00Z' },
+                weekly: { remainingFraction: 0, resetTime: '2026-12-09T14:00:00Z' }
+            }
+        }]);
+        assertEqual(bothZero['claude-sonnet-5-5-high'], { remainingFraction: 0, resetTime: '2026-12-09T14:00:00Z' });
+    });
+
+    await test('applyQuotaSummaryToModels never inflates a stricter per-model Claude quota', () => {
+        const quotas = {
+            'claude-opus-5-5-high': { remainingFraction: 0.1, resetTime: '2026-12-03T03:00:00Z' }
+        };
+        const groups = mapQuotaSummary(SUMMARY); // 3p fiveHour = 0.25
+        const merged = applyQuotaSummaryToModels(quotas, groups);
+        assertEqual(merged['claude-opus-5-5-high'], { remainingFraction: 0.1, resetTime: '2026-12-03T03:00:00Z' });
+    });
+
+    await test('applyQuotaSummaryToModels matches Claude group by name fallback and handles missing 5h', () => {
+        const quotas = {
+            'claude-sonnet-5-5-high': { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' }
+        };
+        const groups = [{
+            id: 'third-party',
+            name: 'Claude and GPT models',
+            windows: {
+                weekly: { remainingFraction: 0.4, resetTime: '2026-12-09T14:00:00Z' }
+            }
+        }];
+        const merged = applyQuotaSummaryToModels(quotas, groups);
+        assertEqual(merged['claude-sonnet-5-5-high'], { remainingFraction: 0.4, resetTime: '2026-12-09T14:00:00Z' });
+    });
+
+    await test('getModelQuotas overlays summary when projectId is set and fails open on summary error', async () => {
+        let summaryMode = 'ok';
+        let summaryCalls = 0;
+
+        const deps = {
+            fetchAvailableModels: async () => ({
+                models: {
+                    'claude-sonnet-5-5-high': { quotaInfo: { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' } },
+                    'gemini-4-neon-high': { quotaInfo: { remainingFraction: 0.73, resetTime: '2026-12-03T04:54:00Z' } }
+                }
+            }),
+            fetchQuotaSummary: async () => {
+                summaryCalls++;
+                if (summaryMode === 'fail') throw new Error('HTTP 503');
+                return SUMMARY;
+            }
+        };
+
+        // Without projectId, summary is not called
+        const noProj = await getModelQuotas('fake-token', null, deps);
+        assertEqual(summaryCalls, 0);
+        assertEqual(noProj['claude-sonnet-5-5-high'].remainingFraction, 1);
+
+        // With projectId, Claude quota is overlaid from 3p summary
+        const withProj = await getModelQuotas('fake-token', 'proj-1', deps);
+        assertEqual(summaryCalls, 1);
+        assertEqual(withProj['claude-sonnet-5-5-high'], { remainingFraction: 0.25, resetTime: '2026-11-21T14:22:04Z' });
+        assertEqual(withProj['gemini-4-neon-high'], { remainingFraction: 0.73, resetTime: '2026-12-03T04:54:00Z' });
+
+        // If retrieveUserQuotaSummary fails, falls back cleanly to fetchAvailableModels
+        summaryMode = 'fail';
+        const fallback = await getModelQuotas('fake-token', 'proj-1', deps);
+        assertEqual(fallback['claude-sonnet-5-5-high'], { remainingFraction: 1, resetTime: '2026-12-03T05:00:00Z' });
     });
 
     console.log('\n' + '═'.repeat(60));
