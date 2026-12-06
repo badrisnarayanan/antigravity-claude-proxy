@@ -36,7 +36,7 @@ window.Components.quotaWindows = () => ({
     start() {
         this.fetchQuotas();
         if (!this._timer) {
-            this._timer = setInterval(() => this.fetchQuotas(), window.AppConstants?.INTERVALS?.QUOTA_WINDOWS_REFRESH || 60000);
+            this._timer = setInterval(() => this.fetchQuotas(), window.AppConstants?.INTERVALS?.QUOTA_WINDOWS_REFRESH || 300000);
         }
     },
 

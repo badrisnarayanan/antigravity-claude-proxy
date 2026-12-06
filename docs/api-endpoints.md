@@ -29,6 +29,8 @@ Reports each account's quota pools: the 5-hour and the weekly window of each mod
 
 It lists account emails, so when no API key is set it is not left open like the rest of `/v1`: it then gets the same protection as `/account-limits`: no cross-origin browser requests, and requests from this machine only unless a WebUI password is set, in which case the password must be sent (`x-webui-password` header). Set an API key to read it from another machine with the key instead.
 
+Google is asked about an account at most once every 15 minutes, however often this endpoint, `/health` or the dashboard is polled; they share one cached answer. After a 401 or 403 the account is not asked again for 24 hours (its `status` is `error` meanwhile), and other errors back off from 15 minutes, doubling up to 6 hours. The dashboard refreshes every 5 minutes.
+
 Each account also has `models`: the sorted ids of the models it serves (from its model catalog, read at reply time, not cached), or `null` when the list is unknown (missing, empty, never checked, or older than the routing freshness limit); use it to count remaining quota only over accounts that serve your model.
 
 ```bash

@@ -5,7 +5,8 @@
  * fiveHour/weekly windows (skipping unknown windows, omitting missing ones,
  * clamping fractions), and that the reporter reports disabled, invalid and
  * failed accounts without a Google call or without failing the reply, and
- * reuses each account's result for 60 s.
+ * reuses each account's result for 60 s, plus the shared Google-side cache and
+ * back-off (#435).
  */
 
 async function runTests() {
@@ -334,6 +335,99 @@ async function runTests() {
         reply = await reporter.getAccountQuotas();
         assertEqual(reply.accounts[0].models, ['gemini-4-neon-pro'], 'new list despite cached quota');
         assertEqual(calls.length, 5, 'quota still served from cache');
+    });
+
+    const { createQuotaSummaryFetcher, requestQuotaSummary } = await import('../src/cloudcode/quota-summary.js');
+    const MIN = 60_000;
+
+    function gate(behaviour) {
+        const clock = { at: 1_000_000 };
+        const calls = [];
+        const fetcher = createQuotaSummaryFetcher({
+            now: () => clock.at,
+            request: async (token, project) => {
+                calls.push(project);
+                return behaviour(calls.length);
+            }
+        });
+        return { fetcher, calls, clock };
+    }
+    const failWith = (status) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+    await test('a good summary is reused for 15 minutes, by every caller', async () => {
+        const { fetcher, calls, clock } = gate(() => ({ groups: [] }));
+        await Promise.all([fetcher('t', 'p1'), fetcher('t', 'p1'), fetcher('t', 'p1')]);
+        clock.at += 14 * MIN;
+        await fetcher('t', 'p1');
+        assertEqual(calls.length, 1, 'one call for the first 14 minutes');
+        clock.at += 2 * MIN;
+        await fetcher('t', 'p1');
+        assertEqual(calls.length, 2, 'asked again after 15 minutes');
+        await fetcher('t', 'p2');
+        assertEqual(calls.length, 3, 'another account has its own entry');
+    });
+
+    await test('after a 401 or 403 the account is not asked for 24 hours', async () => {
+        const { fetcher, calls, clock } = gate(() => { throw failWith(403); });
+        for (let i = 0; i < 3; i++) await fetcher('t', 'p1').then(() => assert(false, 'should fail'), () => {});
+        clock.at += 23 * 60 * MIN;
+        const error = await fetcher('t', 'p1').then(() => null, e => e);
+        assertEqual(calls.length, 1, 'one call in 23 hours');
+        assert(/HTTP 403/.test(error.message) && /not asked again/.test(error.message), error.message);
+        clock.at += 2 * 60 * MIN;
+        await fetcher('t', 'p1').then(() => {}, () => {});
+        assertEqual(calls.length, 2, 'asked again after 24 hours');
+    });
+
+    await test('other errors back off from 15 minutes, doubling up to 6 hours', async () => {
+        const { fetcher, calls, clock } = gate(() => { throw failWith(503); });
+        const pauses = [];
+        for (let i = 0; i < 6; i++) {
+            await fetcher('t', 'p1').then(() => {}, () => {});
+            const before = clock.at;
+            let waited = 0;
+            while (calls.length === i + 1 && waited < 7 * 60 * MIN) {
+                clock.at += MIN;
+                waited += MIN;
+                if (calls.length === i + 1) await fetcher('t', 'p1').then(() => {}, () => {});
+            }
+            pauses.push((clock.at - before) / MIN);
+        }
+        assertEqual(pauses.slice(0, 5), [15, 30, 60, 120, 240], 'doubling');
+        assert(pauses[5] <= 360, `capped at 6 hours: ${pauses[5]}`);
+    });
+
+    await test('a success after errors starts the pauses over', async () => {
+        const { fetcher, calls, clock } = gate(n => { if (n === 1) throw failWith(500); return { groups: [] }; });
+        await fetcher('t', 'p1').then(() => {}, () => {});
+        clock.at += 16 * MIN;
+        await fetcher('t', 'p1');
+        assertEqual(calls.length, 2);
+        clock.at += 16 * MIN;
+        await fetcher('t', 'p1');
+        assertEqual(calls.length, 3, 'normal 15 minute cadence again');
+    });
+
+    await test('a refusal (4xx but 429) does not try the second endpoint', async () => {
+        const { ANTIGRAVITY_ENDPOINT_FALLBACKS } = await import('../src/constants.js');
+        assert(ANTIGRAVITY_ENDPOINT_FALLBACKS.length > 1, 'needs two endpoints to mean anything');
+        const urls = [];
+        const realFetch = globalThis.fetch;
+        const statuses = [403, 429, 503];
+        try {
+            for (const status of statuses) {
+                urls.length = 0;
+                globalThis.fetch = async (url) => {
+                    urls.push(String(url));
+                    return new Response('x', { status });
+                };
+                await requestQuotaSummary('t', 'p').then(() => assert(false, 'should fail'), () => {});
+                const expected = status === 403 ? 1 : ANTIGRAVITY_ENDPOINT_FALLBACKS.length;
+                assertEqual(urls.length, expected, `status ${status}`);
+            }
+        } finally {
+            globalThis.fetch = realFetch;
+        }
     });
 
     console.log('\n' + '═'.repeat(60));
