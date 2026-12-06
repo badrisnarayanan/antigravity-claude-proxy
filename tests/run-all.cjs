@@ -49,6 +49,7 @@ const tests = [
     { name: '403 Account Rotation (Unit)', file: 'test-403-account-rotation.cjs' },
     { name: '403 Account Rotation (Integration)', file: 'test-403-integration.cjs' },
     { name: 'Ban Mark Survives Restart', file: 'test-ban-persistence.cjs' },
+    { name: 'Quota Check Notices a Ban', file: 'test-quota-ban-detection.cjs' },
     { name: 'Model Registry & Routing', file: 'test-model-registry.cjs' },
     { name: 'Version Detection', file: 'test-version-detection.js' },
     { name: 'Usage Stats & Model Tracking', file: 'test-usage-stats.js' },

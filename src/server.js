@@ -24,7 +24,8 @@ import { ClientDisconnectedError } from './errors.js';
 import { firstEvent, writeEvents } from './utils/stream-response.js';
 import { AccountManager } from './account-manager/index.js';
 import { refreshAccountQuota, ModelCatalogRefresher } from './account-manager/model-catalog.js';
-import { isBanned } from './account-manager/rate-limits.js';
+import { isBanned, BANNED_REASON } from './account-manager/rate-limits.js';
+import { isBanError } from './cloudcode/rate-limit-state.js';
 import { clearAllSignatureCaches } from './format/signature-cache.js';
 import { geminiOutputSchema, assertGeminiStructuredResponse } from './format/structured-output.js';
 import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
@@ -360,6 +361,11 @@ async function loadHealthQuotas(account) {
         }
         return { models };
     } catch (error) {
+        // Google refused with its ToS ban message: mark the account, as a chat request would
+        if (isBanError(error)) {
+            accountManager.markInvalid(account.email, BANNED_REASON);
+            return { error: BANNED_REASON };
+        }
         return { error: error.message };
     }
 }

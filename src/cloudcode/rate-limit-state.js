@@ -146,6 +146,16 @@ export function isAccountBanned(errorText) {
 }
 
 /**
+ * Whether an error is a Terms of Service ban that Google reported on a model
+ * list, tier or quota call (message starts with ACCOUNT_BANNED:)
+ * @param {*} error
+ * @returns {boolean}
+ */
+export function isBanError(error) {
+    return typeof error?.message === 'string' && error.message.startsWith('ACCOUNT_BANNED:');
+}
+
+/**
  * Detect if 429 error is due to model capacity (not user quota).
  * Capacity issues should retry on same account with shorter delay.
  * @param {string} errorText - Error message from API
