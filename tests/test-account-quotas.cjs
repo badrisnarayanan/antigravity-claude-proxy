@@ -430,6 +430,91 @@ async function runTests() {
         }
     });
 
+    await test('a refresh looks now, but only once a minute per account', async () => {
+        const { fetcher, calls, clock } = gate(() => ({ groups: [] }));
+        await fetcher('t', 'p1');
+        await fetcher('t', 'p1', { refresh: true });
+        assertEqual(calls.length, 1, 'a refresh right after a look is answered from the cache');
+        clock.at += 61_000;
+        await fetcher('t', 'p1', { refresh: true });
+        assertEqual(calls.length, 2, 'a minute later a refresh asks Google');
+        await fetcher('t', 'p1');
+        assertEqual(calls.length, 2, 'and the new answer serves everyone for 15 minutes');
+    });
+
+    await test('a refresh cannot lift the 24 hour pause after a 403, but can retry other errors', async () => {
+        const refused = gate(() => { throw failWith(403); });
+        await refused.fetcher('t', 'p1').catch(() => {});
+        refused.clock.at += 5 * MIN;
+        await refused.fetcher('t', 'p1', { refresh: true }).catch(() => {});
+        assertEqual(refused.calls.length, 1, 'still paused');
+
+        const flaky = gate(n => { if (n === 1) throw failWith(503); return { groups: [] }; });
+        await flaky.fetcher('t', 'p1').catch(() => {});
+        flaky.clock.at += 5 * MIN;
+        await flaky.fetcher('t', 'p1', { refresh: true });
+        assertEqual(flaky.calls.length, 2, 'retried before the 15 minute pause ended');
+    });
+
+    await test('the reporter passes a refresh on, and reuses a refreshed reply for a minute', async () => {
+        const seen = [];
+        const clock = { at: 5_000_000 };
+        const accountManager = {
+            getAllAccounts: () => [{ email: 'a@example.com', enabled: true }],
+            getTokenForAccount: async () => 't',
+            getProjectForAccount: async () => 'p'
+        };
+        const reporter = createAccountQuotaReporter({
+            accountManager,
+            now: () => clock.at,
+            fetchSummary: async (token, project, options) => { seen.push(options); return { groups: [] }; }
+        });
+        await reporter.getAccountQuotas();
+        await reporter.getAccountQuotas({ refresh: true });
+        await reporter.getAccountQuotas({ refresh: true });
+        assertEqual(seen.length, 2, 'two loads: the plain one and one refresh');
+        assertEqual(seen[1], { refresh: true });
+        clock.at += 61_000;
+        await reporter.getAccountQuotas();
+        assertEqual(seen.length, 3, 'a plain read after the reply cache expired');
+    });
+
+    const { createFreshCache } = await import('../src/utils/fresh-cache.js');
+
+    await test('the fresh cache reuses results, shares loads and limits refreshes', async () => {
+        const clock = { at: 0 };
+        const cache = createFreshCache({ ttlMs: 5 * MIN, minRefreshMs: MIN, now: () => clock.at });
+        let loads = 0;
+        const load = async () => ++loads;
+        const [a, b] = await Promise.all([cache.get('k', load), cache.get('k', load)]);
+        assertEqual([a, b, loads], [1, 1, 1], 'two callers, one load');
+        clock.at += 4 * MIN;
+        assertEqual(await cache.get('k', load), 1, 'reused within 5 minutes');
+        assertEqual(await cache.get('k', load, { refresh: true }), 2, 'a refresh after a minute loads');
+        assertEqual(await cache.get('k', load, { refresh: true }), 2, 'but not twice within a minute');
+        clock.at += 6 * MIN;
+        assertEqual(await cache.get('k', load), 3, 'expired after 5 minutes');
+        assertEqual(await cache.get('other', load), 4, 'keys are separate');
+    });
+
+    await test('the fresh cache keeps a failure only for the short time, and a throwing load is not repeated at once', async () => {
+        const clock = { at: 0 };
+        const cache = createFreshCache({ ttlMs: 5 * MIN, minRefreshMs: MIN, isFailure: r => r.error !== undefined, now: () => clock.at });
+        let loads = 0;
+        const load = async () => (++loads === 1 ? { error: 'x' } : { ok: true });
+        await cache.get('k', load);
+        clock.at += 30_000;
+        assertEqual((await cache.get('k', load)).error, 'x', 'failure reused for a short while');
+        clock.at += 31_000;
+        assertEqual((await cache.get('k', load)).ok, true, 'and then tried again, long before 5 minutes');
+
+        let throws = 0;
+        const boom = async () => { throws++; throw new Error('boom'); };
+        await cache.get('t', boom).then(() => assert(false, 'should throw'), () => {});
+        await cache.get('t', boom).then(() => assert(false, 'should throw'), e => assertEqual(e.message, 'boom'));
+        assertEqual(throws, 1, 'the second call did not load again');
+    });
+
     console.log('\n' + '═'.repeat(60));
     console.log(`Tests completed: ${passed} passed, ${failed} failed`);
 

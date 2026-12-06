@@ -1,7 +1,7 @@
 /**
  * Usage Limits panel (#390)
  * Shows each account's 5-hour and weekly quota windows per model group,
- * from GET /api/account-quotas (the server caches each account for 60 s).
+ * from GET /api/account-quotas (Google is asked every 15 min per account; the refresh button asks now).
  * Registers itself to window.Components for Alpine.js to consume
  */
 window.Components = window.Components || {};
@@ -47,10 +47,12 @@ window.Components.quotaWindows = () => ({
         }
     },
 
-    async fetchQuotas() {
+    /** @param {{ refresh?: boolean }} [options] refresh: look at Google now (the server allows it once a minute per account) */
+    async fetchQuotas({ refresh = false } = {}) {
         try {
             const store = Alpine.store('global');
-            const { response, newPassword } = await window.utils.request('/api/account-quotas', {}, store.webuiPassword);
+            const url = refresh ? '/api/account-quotas?refresh=true' : '/api/account-quotas';
+            const { response, newPassword } = await window.utils.request(url, {}, store.webuiPassword);
             if (newPassword) store.webuiPassword = newPassword;
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();

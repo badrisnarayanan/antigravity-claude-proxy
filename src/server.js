@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import { sendMessage, sendMessageStream, listModels, retrieveModel, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
 import { resolveModelAlias } from './cloudcode/model-resolver.js';
 import { createAccountQuotaReporter } from './cloudcode/quota-summary.js';
+import { createFreshCache } from './utils/fresh-cache.js';
 import { mountWebUI } from './webui/index.js';
 import { createRequestGuard, isAdminPath, safeEqual, toList } from './utils/request-guard.js';
 import { config } from './config.js';
@@ -65,7 +66,7 @@ app.disable('x-powered-by');
 // Initialize account manager (will be fully initialized on first request or startup)
 export const accountManager = new AccountManager();
 
-// Per-account 5-hour and weekly quota for GET /v1/account-quotas (cached 60 s per account)
+// Per-account 5-hour and weekly quota for GET /v1/account-quotas (Google is asked once per 15 min per account; ?refresh=true once per minute)
 const accountQuotaReporter = createAccountQuotaReporter({ accountManager });
 
 // /v1/account-quotas lists account emails. With an API key set, the /v1 key
@@ -331,6 +332,37 @@ app.post('/test/clear-signature-cache', (req, res) => {
     res.json({ success: true, message: 'All signature caches cleared' });
 });
 
+// Quotas shown by /health: reused for 5 minutes, and a ?refresh=true waits 60 s since the last read
+const HEALTH_QUOTA_TTL_MS = 5 * 60 * 1000;
+const HEALTH_QUOTA_REFRESH_MIN_MS = 60 * 1000;
+const healthQuotas = createFreshCache({
+    ttlMs: HEALTH_QUOTA_TTL_MS,
+    minRefreshMs: HEALTH_QUOTA_REFRESH_MIN_MS,
+    isFailure: result => result.error !== undefined
+});
+
+/** One account's model quotas as /health lists them, or its error */
+async function loadHealthQuotas(account) {
+    try {
+        const token = await accountManager.getTokenForAccount(account);
+        const projectId = account.subscription?.projectId || null;
+        const quotas = await getModelQuotas(token, projectId);
+
+        // Format quotas for readability
+        const models = {};
+        for (const [modelId, info] of Object.entries(quotas)) {
+            models[modelId] = {
+                remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
+                remainingFraction: info.remainingFraction,
+                resetTime: info.resetTime || null
+            };
+        }
+        return { models };
+    } catch (error) {
+        return { error: error.message };
+    }
+}
+
 /**
  * Health check endpoint - Detailed status
  * Returns status of all accounts including rate limits and model quotas
@@ -353,6 +385,8 @@ app.get('/health', async (req, res) => {
 
         const status = accountManager.getStatus();
         const allAccounts = accountManager.getAllAccounts();
+
+        const forceRefresh = req.query.refresh === 'true';
 
         // Fetch quotas for each account in parallel to get detailed model info
         const accountDetails = await Promise.allSettled(
@@ -383,34 +417,21 @@ app.get('/health', async (req, res) => {
                     };
                 }
 
-                try {
-                    const token = await accountManager.getTokenForAccount(account);
-                    const projectId = account.subscription?.projectId || null;
-                    const quotas = await getModelQuotas(token, projectId);
-
-                    // Format quotas for readability
-                    const formattedQuotas = {};
-                    for (const [modelId, info] of Object.entries(quotas)) {
-                        formattedQuotas[modelId] = {
-                            remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
-                            remainingFraction: info.remainingFraction,
-                            resetTime: info.resetTime || null
-                        };
-                    }
-
-                    return {
-                        ...baseInfo,
-                        status: isRateLimited ? 'rate-limited' : 'ok',
-                        models: formattedQuotas
-                    };
-                } catch (error) {
+                // Quotas cost Google calls, so a monitor probing /health reuses them (#435)
+                const quotaResult = await healthQuotas.get(account.email, () => loadHealthQuotas(account), { refresh: forceRefresh });
+                if (quotaResult.error !== undefined) {
                     return {
                         ...baseInfo,
                         status: 'error',
-                        error: error.message,
+                        error: quotaResult.error,
                         models: {}
                     };
                 }
+                return {
+                    ...baseInfo,
+                    status: isRateLimited ? 'rate-limited' : 'ok',
+                    models: quotaResult.models
+                };
             })
         );
 
@@ -817,7 +838,8 @@ app.get('/v1/models/:modelId', async (req, res) => {
  * Account quotas endpoint - the 5-hour and weekly window of each quota group
  * for every account. Under /v1, so the API key protects it; with no API key
  * set, the WebUI request guard protects it. Each account's result is cached
- * for 60 s; one account's failure does not fail the reply.
+ * for 60 s, and Google is asked about an account at most every 15 minutes
+ * (?refresh=true: every minute); one account's failure does not fail the reply.
  */
 const noPoolQuotas = () => ({ backend: 'agy', fetchedAt: new Date().toISOString(), accounts: [] });
 
@@ -825,7 +847,7 @@ app.get('/v1/account-quotas', guardAccountQuotasWithoutApiKey, async (req, res) 
     try {
         if (getBackend() === 'agy') return res.json(noPoolQuotas());
         await ensureInitialized();
-        res.json(await accountQuotaReporter.getAccountQuotas());
+        res.json(await accountQuotaReporter.getAccountQuotas({ refresh: req.query.refresh === 'true' }));
     } catch (error) {
         logger.error('[API] Error fetching account quotas:', error);
         res.status(500).json({
@@ -846,7 +868,7 @@ app.get('/api/account-quotas', async (req, res) => {
     try {
         if (getBackend() === 'agy') return res.json({ status: 'ok', ...noPoolQuotas() });
         await ensureInitialized();
-        res.json({ status: 'ok', ...(await accountQuotaReporter.getAccountQuotas()) });
+        res.json({ status: 'ok', ...(await accountQuotaReporter.getAccountQuotas({ refresh: req.query.refresh === 'true' })) });
     } catch (error) {
         logger.error('[WebUI] Error fetching account quotas:', error);
         res.status(500).json({ status: 'error', error: error.message });

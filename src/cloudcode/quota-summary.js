@@ -21,6 +21,8 @@ export const QUOTA_SUMMARY_REFUSED_MS = 24 * 60 * 60_000;
 /** Other errors: first pause, doubled with each failure in a row up to the maximum */
 export const QUOTA_SUMMARY_RETRY_MS = 15 * 60_000;
 export const QUOTA_SUMMARY_RETRY_MAX_MS = 6 * 60 * 60_000;
+/** Asking for a fresh summary still waits this long since the last request to Google for the account */
+export const QUOTA_SUMMARY_REFRESH_MIN_MS = 60_000;
 /** One request to Google, and everything one account's load may take */
 const REQUEST_TIMEOUT_MS = 30_000;
 const LOAD_TIMEOUT_MS = 90_000;
@@ -91,29 +93,41 @@ export function createQuotaSummaryFetcher({
     freshMs = QUOTA_SUMMARY_FRESH_MS,
     refusedMs = QUOTA_SUMMARY_REFUSED_MS,
     retryMs = QUOTA_SUMMARY_RETRY_MS,
-    retryMaxMs = QUOTA_SUMMARY_RETRY_MAX_MS
+    retryMaxMs = QUOTA_SUMMARY_RETRY_MAX_MS,
+    refreshMinMs = QUOTA_SUMMARY_REFRESH_MIN_MS
 } = {}) {
-    /** @type {Map<string, {until: number, value?: Object, message?: string, failures: number, pending?: Promise<Object>}>} */
+    /** @type {Map<string, {until: number, askedAt: number, refused: boolean, value?: Object, message?: string, failures: number, pending?: Promise<Object>}>} */
     const states = new Map();
 
-    return async function fetchSummary(token, projectId) {
-        const state = states.get(projectId) || { until: 0, failures: 0 };
+    /**
+     * @param {string} token
+     * @param {string} projectId
+     * @param {{ refresh?: boolean }} [options] - refresh: look now instead of
+     *   waiting for the pause to end, unless Google refused the account or it
+     *   was asked less than `refreshMinMs` ago
+     */
+    return async function fetchSummary(token, projectId, { refresh = false } = {}) {
+        const state = states.get(projectId) || { until: 0, askedAt: 0, refused: false, failures: 0 };
         states.set(projectId, state);
         if (state.pending) return state.pending;
-        if (now() < state.until) {
+        const paused = now() < state.until;
+        const mayRefresh = refresh && !state.refused && now() - state.askedAt >= refreshMinMs;
+        if (paused && !mayRefresh) {
             if (state.value) return state.value;
             const minutes = Math.ceil((state.until - now()) / 60_000);
             throw new Error(`${state.message} (not asked again for ${minutes} min)`);
         }
 
+        state.askedAt = now();
         state.pending = request(token, projectId).then((value) => {
-            Object.assign(state, { value, message: undefined, failures: 0, until: now() + freshMs });
+            Object.assign(state, { value, message: undefined, failures: 0, refused: false, until: now() + freshMs });
             return value;
         }, (error) => {
             state.value = undefined;
             state.failures += 1;
             state.message = error.message;
             const refused = error.status === 401 || error.status === 403;
+            state.refused = refused;
             const pause = refused ? refusedMs : Math.min(retryMs * 2 ** (state.failures - 1), retryMaxMs);
             state.until = now() + pause;
             logger.warn(`[CloudCode] Quota summary: ${error.message}; not asking this account again for ${Math.round(pause / 60_000)} min`);
@@ -213,21 +227,21 @@ export function createAccountQuotaReporter({
     now = Date.now,
     ttlMs = QUOTA_SUMMARY_CACHE_TTL_MS
 }) {
-    /** @type {Map<string, {at: number, promise: Promise<Object>}>} email -> cached result */
+    /** @type {Map<string, {at: number, promise: Promise<Object>, refreshed: boolean}>} email -> cached result */
     const cache = new Map();
 
-    async function load(account) {
+    async function load(account, refresh) {
         try {
             const token = await accountManager.getTokenForAccount(account);
             const projectId = await accountManager.getProjectForAccount(account, token);
-            const summary = await withDeadline(fetchSummary(token, projectId), LOAD_TIMEOUT_MS);
+            const summary = await withDeadline(fetchSummary(token, projectId, { refresh }), LOAD_TIMEOUT_MS);
             return { status: 'ok', groups: mapQuotaSummary(summary) };
         } catch (error) {
             return { status: 'error', error: shortError(error), groups: [] };
         }
     }
 
-    function accountQuotas(account) {
+    function accountQuotas(account, refresh) {
         const base = {
             email: account.email,
             enabled: account.enabled !== false
@@ -241,8 +255,9 @@ export function createAccountQuotaReporter({
         }
 
         let entry = cache.get(account.email);
-        if (!entry || now() - entry.at >= ttlMs) {
-            entry = { at: now(), promise: load(account) };
+        // A refresh skips this reply cache; Google is still asked at most once a minute per account
+        if (!entry || now() - entry.at >= ttlMs || (refresh && !entry.refreshed)) {
+            entry = { at: now(), promise: load(account, refresh), refreshed: refresh };
             cache.set(account.email, entry);
         }
         // Re-read the tier and the list: resolving the project may have detected the tier,
@@ -258,8 +273,9 @@ export function createAccountQuotaReporter({
     }
 
     return {
-        async getAccountQuotas() {
-            const accounts = await Promise.all(accountManager.getAllAccounts().map(accountQuotas));
+        /** @param {{ refresh?: boolean }} [options] */
+        async getAccountQuotas({ refresh = false } = {}) {
+            const accounts = await Promise.all(accountManager.getAllAccounts().map(account => accountQuotas(account, refresh)));
             return { fetchedAt: new Date(now()).toISOString(), accounts };
         }
     };
