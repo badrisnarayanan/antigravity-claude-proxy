@@ -5,7 +5,8 @@
 | `/health`            | GET    | Health check                                                          |
 | `/account-limits`    | GET    | Account status and quota limits (add `?format=table` for ASCII table) |
 | `/v1/messages`       | POST   | Anthropic Messages API                                                |
-| `/v1/models`         | GET    | List available models                                                 |
+| `/v1/models`         | GET    | List available models, sorted, with each model's token limits         |
+| `/v1/models/:id`     | GET    | One model, in the same format (404 if your accounts don't offer it)   |
 | `/v1/account-quotas` | GET    | Each account's 5-hour and weekly quota per model group (see below)    |
 | `/refresh-token`     | POST   | Force token refresh                                                   |
 

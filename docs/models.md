@@ -40,6 +40,12 @@ curl http://localhost:8080/v1/models
 unversioned duplicate aliases `gemini-pro-agent` / `gemini-3-flash-agent`. Hidden ids
 still work if configured explicitly (e.g. `ANTHROPIC_MODEL=gemini-3.1-pro-low`).
 
+The list is sorted by model line, then variant (`low`, `medium`, `high`, `xhigh`, then `tiered`,
+`sonar`, `lite`). Each entry carries `max_input_tokens` (context window) and `max_tokens`
+(output cap) as Cloud Code reports them for your account, in the Anthropic Models API format,
+so clients that read them see the real 1M context. A limit Cloud Code doesn't report is
+left out. `GET /v1/models/<id>` returns one model the same way.
+
 Gemini models include full thinking support with `thoughtSignature` handling for multi-turn conversations.
 
 ## New / Codename Models (e.g. Gemini 4 "Argon")

@@ -8,7 +8,7 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { sendMessage, sendMessageStream, listModels, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
+import { sendMessage, sendMessageStream, listModels, retrieveModel, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
 import { resolveModelAlias } from './cloudcode/model-resolver.js';
 import { createAccountQuotaReporter } from './cloudcode/quota-summary.js';
 import { mountWebUI } from './webui/index.js';
@@ -759,6 +759,50 @@ app.get('/v1/models', async (req, res) => {
         res.json(models);
     } catch (error) {
         logger.error('[API] Error listing models:', error);
+        res.status(error.anthropic?.statusCode || 500).json({
+            type: 'error',
+            error: {
+                type: error.anthropic?.errorType || 'api_error',
+                message: error.message
+            }
+        });
+    }
+});
+
+/**
+ * Retrieve one model (Anthropic Models API format), so clients can read its
+ * context window (max_input_tokens) and output cap (max_tokens) (#430).
+ */
+app.get('/v1/models/:modelId', async (req, res) => {
+    const notFound = () => res.status(404).json({
+        type: 'error',
+        error: {
+            type: 'not_found_error',
+            message: `model: ${req.params.modelId}`
+        }
+    });
+    try {
+        if (getBackend() === 'agy') {
+            const model = (await listAgyModels()).data.find(m => m.id === req.params.modelId);
+            return model ? res.json(model) : notFound();
+        }
+
+        await ensureInitialized();
+        const { account } = accountManager.selectAccount();
+        if (!account) {
+            return res.status(503).json({
+                type: 'error',
+                error: {
+                    type: 'api_error',
+                    message: 'No accounts available'
+                }
+            });
+        }
+        const token = await accountManager.getTokenForAccount(account);
+        const model = await retrieveModel(token, req.params.modelId);
+        return model ? res.json(model) : notFound();
+    } catch (error) {
+        logger.error('[API] Error retrieving model:', error);
         res.status(error.anthropic?.statusCode || 500).json({
             type: 'error',
             error: {
