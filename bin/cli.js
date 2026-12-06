@@ -470,6 +470,7 @@ USAGE
   accounts list      Show all linked accounts
   accounts remove    Unlink accounts
   accounts verify    Check account health
+  accounts unban     Clear a ban mark after Google lifts a ban
   accounts clear     Remove all accounts
 
 ━━━ BACKEND ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

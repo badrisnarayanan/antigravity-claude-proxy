@@ -302,7 +302,7 @@
                                 <button class="p-2 rounded hover:bg-white/10 text-gray-500 hover:text-white transition-colors"
                                     @click="refreshAccount(acc.email)"
                                     :disabled="refreshing"
-                                    :title="$store.global.t('refreshData')">
+                                    :title="acc.status === 'banned' ? $store.global.t('clearBanMark') : $store.global.t('refreshData')">
                                     <svg class="w-4 h-4 transition-transform"
                                          :class="{ 'animate-spin': refreshing }"
                                          fill="none" stroke="currentColor" viewBox="0 0 24 24">

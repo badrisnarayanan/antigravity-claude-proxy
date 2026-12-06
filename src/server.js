@@ -24,6 +24,7 @@ import { ClientDisconnectedError } from './errors.js';
 import { firstEvent, writeEvents } from './utils/stream-response.js';
 import { AccountManager } from './account-manager/index.js';
 import { refreshAccountQuota, ModelCatalogRefresher } from './account-manager/model-catalog.js';
+import { isBanned } from './account-manager/rate-limits.js';
 import { clearAllSignatureCaches } from './format/signature-cache.js';
 import { geminiOutputSchema, assertGeminiStructuredResponse } from './format/structured-output.js';
 import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
@@ -407,11 +408,9 @@ app.get('/health', async (req, res) => {
 
                 // Skip invalid accounts for quota check
                 if (account.isInvalid) {
-                    const isBanned = account.invalidReason?.toLowerCase().includes('banned') || 
-                                     account.invalidReason?.toLowerCase().includes('terms of service');
                     return {
                         ...baseInfo,
-                        status: isBanned ? 'banned' : 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };
@@ -504,11 +503,12 @@ app.get('/account-limits', async (req, res) => {
 
         const results = await Promise.allSettled(
             allAccounts.map(async (account) => {
-                // Skip invalid accounts
+                // Skip invalid accounts (a saved ToS ban shows as banned, so the
+                // dashboard offers Appeal, and Refresh to clear it once lifted)
                 if (account.isInvalid) {
                     return {
                         email: account.email,
-                        status: 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };

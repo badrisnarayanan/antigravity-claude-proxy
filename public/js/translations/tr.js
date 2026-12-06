@@ -165,6 +165,7 @@ window.translations.tr = {
     main: "Ana",
     system: "Sistem",
     refreshData: "Verileri Yenile",
+    clearBanMark: "Yasak kaldırıldı mı? Bu hesabı yeniden dene",
     connectionLost: "Bağlantı Kaybedildi",
     lastUpdated: "Son Güncelleme",
     grepLogs: "günlükleri ara...",

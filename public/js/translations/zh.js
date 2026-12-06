@@ -186,6 +186,7 @@ window.translations.zh = {
     main: "主菜单",
     system: "系统",
     refreshData: "刷新数据",
+    clearBanMark: "封禁已解除？重新启用此账号",
     connectionLost: "连接已断开",
     lastUpdated: "最后更新",
     grepLogs: "过滤日志...",

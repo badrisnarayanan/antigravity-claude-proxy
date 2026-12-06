@@ -25,6 +25,7 @@ npm run accounts:add                 # add Google account via OAuth
 npm run accounts:add -- --no-browser # headless/manual code input
 npm run accounts:list
 npm run accounts:verify
+npm run accounts:unban -- <email>     # clear a saved ToS ban mark
 
 npm test                             # requires server running on port 8080
 node tests/run-all.cjs <filter>      # run matching tests only

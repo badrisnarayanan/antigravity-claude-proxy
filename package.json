@@ -25,6 +25,7 @@
     "accounts:list": "node src/cli/accounts.js list",
     "accounts:remove": "node src/cli/accounts.js remove",
     "accounts:verify": "node src/cli/accounts.js verify",
+    "accounts:unban": "node src/cli/accounts.js unban",
     "backend": "node bin/cli.js backend",
     "agy": "node bin/cli.js agy",
     "test": "node tests/run-all.cjs",

@@ -212,6 +212,7 @@ window.translations.id = {
     main: "Utama",
     system: "Sistem",
     refreshData: "Refresh Data",
+    clearBanMark: "Larangan dicabut? Coba akun ini lagi",
     connectionLost: "Koneksi Terputus",
     lastUpdated: "Terakhir Diperbarui",
     grepLogs: "cari log...",

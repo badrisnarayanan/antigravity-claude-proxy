@@ -10,6 +10,7 @@
  *   node src/cli/accounts.js          # Interactive mode
  *   node src/cli/accounts.js add      # Add new account(s)
  *   node src/cli/accounts.js list     # List all accounts
+ *   node src/cli/accounts.js unban    # Clear a saved ban mark (after Google lifts a ban)
  *   node src/cli/accounts.js clear    # Remove all accounts
  */
 import '../utils/proxy.js';
@@ -30,6 +31,7 @@ import {
     extractCodeFromInput
 } from '../auth/oauth.js';
 import { readBackendSetting } from '../config.js';
+import { isBanReason } from '../account-manager/rate-limits.js';
 
 const SERVER_PORT = process.env.PORT || DEFAULT_PORT;
 
@@ -141,11 +143,19 @@ function saveAccounts(accounts, settings = {}) {
             accounts: accounts.map(acc => ({
                 email: acc.email,
                 source: 'oauth',
+                enabled: acc.enabled !== false,
                 refreshToken: acc.refreshToken,
                 projectId: acc.projectId,
                 addedAt: acc.addedAt || new Date().toISOString(),
                 lastUsed: acc.lastUsed || null,
-                modelRateLimits: acc.modelRateLimits || {}
+                modelRateLimits: acc.modelRateLimits || {},
+                // Keep marks the proxy saved (ToS ban, pending verification), so
+                // adding or removing another account doesn't wipe them
+                ...(acc.isInvalid ? {
+                    isInvalid: true,
+                    invalidReason: acc.invalidReason || null,
+                    verifyUrl: acc.verifyUrl || null
+                } : {})
             })),
             settings: {
                 maxRetries: 5,
@@ -163,6 +173,22 @@ function saveAccounts(accounts, settings = {}) {
 }
 
 /**
+ * Whether the proxy saved a Terms of Service ban mark on this account
+ */
+function isMarkedBanned(acc) {
+    return Boolean(acc?.isInvalid && isBanReason(acc.invalidReason));
+}
+
+/**
+ * Remove a saved invalid mark (ban or verification) from an account
+ */
+function clearMark(acc) {
+    acc.isInvalid = false;
+    acc.invalidReason = null;
+    acc.verifyUrl = null;
+}
+
+/**
  * Display current accounts
  */
 function displayAccounts(accounts) {
@@ -177,7 +203,9 @@ function displayAccounts(accounts) {
         const hasActiveLimit = Object.values(acc.modelRateLimits || {}).some(
             limit => limit.isRateLimited && limit.resetTime > Date.now()
         );
-        const status = hasActiveLimit ? ' (rate-limited)' : '';
+        let status = hasActiveLimit ? ' (rate-limited)' : '';
+        if (isMarkedBanned(acc)) status = ' (banned by Google - skipped)';
+        else if (acc.isInvalid && acc.verifyUrl) status = ' (needs verification - skipped)';
         console.log(`  ${i + 1}. ${acc.email}${status}`);
     });
 }
@@ -216,6 +244,9 @@ async function addAccount(existingAccounts) {
             existing.refreshToken = result.refreshToken;
             // Note: projectId will be discovered and stored in refresh token on first use
             existing.addedAt = new Date().toISOString();
+            // Signing in again gives the account a fresh start (clears a ban or
+            // verification mark); if Google still refuses it, the proxy marks it again.
+            clearMark(existing);
             return null; // Don't add duplicate
         }
 
@@ -271,6 +302,9 @@ async function addAccountNoBrowser(existingAccounts, rl) {
             existing.refreshToken = result.refreshToken;
             // Note: projectId will be discovered and stored in refresh token on first use
             existing.addedAt = new Date().toISOString();
+            // Signing in again gives the account a fresh start (clears a ban or
+            // verification mark); if Google still refuses it, the proxy marks it again.
+            clearMark(existing);
             return null; // Don't add duplicate
         }
 
@@ -405,6 +439,10 @@ async function listAccounts() {
     if (accounts.length > 0) {
         console.log(`\nConfig file: ${ACCOUNT_CONFIG_PATH}`);
     }
+    if (accounts.some(isMarkedBanned)) {
+        console.log('\nBanned accounts stay skipped, also after a restart.');
+        console.log('If Google lifts a ban, run: acc accounts unban <email>');
+    }
 }
 
 /**
@@ -442,16 +480,76 @@ async function verifyAccounts() {
 
     console.log('\nVerifying accounts...\n');
 
+    let banned = 0;
     for (const account of accounts) {
         try {
             const tokens = await refreshAccessToken(account.refreshToken);
             const email = await getUserEmail(tokens.accessToken);
-            console.log(`  ✓ ${email} - OK`);
+            if (isMarkedBanned(account)) {
+                // A banned account still signs in, so this check can't tell
+                // whether Google lifted the ban
+                banned++;
+                console.log(`  ⚠ ${email} - sign-in OK, but marked banned by Google (skipped)`);
+            } else {
+                console.log(`  ✓ ${email} - OK`);
+            }
         } catch (error) {
             console.log(`  ✗ ${account.email} - ${error.message}`);
             process.exitCode = 1;
         }
     }
+    if (banned > 0) {
+        console.log('\nA banned account still signs in, so this check can\'t tell if a ban was lifted.');
+        console.log('If Google lifted it, run: acc accounts unban <email>');
+    }
+}
+
+/**
+ * Clear the saved ban mark on an account, so the proxy uses it again.
+ * Use after Google lifts a ban (e.g. an appeal). If the account is still
+ * banned, the proxy gets the ban error on its next request, marks it again
+ * and moves on to another account.
+ *
+ * @param {Object} rl - readline interface
+ * @param {string|undefined} emailArg - email given on the command line
+ */
+async function unbanAccount(rl, emailArg) {
+    const accounts = loadAccounts();
+    const banned = accounts.filter(isMarkedBanned);
+
+    if (banned.length === 0) {
+        console.log('\nNo account is marked banned.');
+        return;
+    }
+
+    let target;
+    if (emailArg) {
+        target = accounts.find(a => a.email.toLowerCase() === emailArg.toLowerCase());
+        if (!target) {
+            console.log(`\nNo account ${emailArg}.`);
+            process.exitCode = 1;
+            return;
+        }
+        if (!isMarkedBanned(target)) {
+            console.log(`\n${target.email} is not marked banned.`);
+            return;
+        }
+    } else {
+        console.log('\nAccounts marked banned:');
+        banned.forEach((acc, i) => console.log(`  ${i + 1}. ${acc.email}`));
+        const answer = await rl.question('\nEnter the number to clear (or 0 to cancel): ');
+        const index = parseInt(answer, 10);
+        if (isNaN(index) || index < 1 || index > banned.length) {
+            console.log('\nCancelled.');
+            return;
+        }
+        target = banned[index - 1];
+    }
+
+    clearMark(target);
+    saveAccounts(accounts);
+    console.log(`\n✓ Cleared the ban mark on ${target.email}. The proxy will use it again.`);
+    console.log('  If Google still refuses it, the proxy marks it banned again and moves on.');
 }
 
 /**
@@ -489,11 +587,16 @@ async function main() {
             case 'verify':
                 await verifyAccounts();
                 break;
+            case 'unban':
+                await ensureServerStopped();
+                await unbanAccount(rl, args.slice(1).find(a => !a.startsWith('--')));
+                break;
             case 'help':
                 console.log('\nUsage:');
                 console.log('  node src/cli/accounts.js add     Add new account(s)');
                 console.log('  node src/cli/accounts.js list    List all accounts');
                 console.log('  node src/cli/accounts.js verify  Verify account tokens');
+                console.log('  node src/cli/accounts.js unban [email]  Clear a saved ban mark after Google lifts a ban');
                 console.log('  node src/cli/accounts.js clear   Remove all accounts');
                 console.log('  node src/cli/accounts.js help    Show this help');
                 console.log('\nOptions:');

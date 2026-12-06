@@ -22,6 +22,7 @@ import { readServerPresets, saveServerPreset, updateServerPreset, deleteServerPr
 import { logger } from '../utils/logger.js';
 import { getAuthorizationUrl, completeOAuthFlow, startCallbackServer } from '../auth/oauth.js';
 import { loadAccounts, saveAccounts } from '../account-manager/storage.js';
+import { isBanned } from '../account-manager/rate-limits.js';
 import { getPackageVersion } from '../utils/helpers.js';
 import { mountBackendRoutes } from './backend-routes.js';
 import { getBackend } from '../backend.js';
@@ -295,11 +296,14 @@ export function mountWebUI(app, dirname, accountManager) {
             accountManager.clearTokenCache(email);
             accountManager.clearProjectCache(email);
 
-            // For verification errors (403 VALIDATION_REQUIRED), clear isInvalid on refresh.
-            // The user has completed verification on Google's site and clicks Refresh to re-enable.
+            // Refresh clears marks that only the user can lift:
+            // - verification (403 VALIDATION_REQUIRED): the user completed it on Google's site
+            // - Terms of Service ban: Google lifted the ban (e.g. after an appeal).
+            //   If it didn't, the next request gets the ban error again and the
+            //   proxy marks the account and moves on, as before.
             // Auth errors (no verifyUrl) still require OAuth re-auth via FIX button.
             const account = accountManager.getAllAccounts().find(a => a.email === email);
-            if (account && account.isInvalid && account.verifyUrl) {
+            if (account && account.isInvalid && (account.verifyUrl || isBanned(account))) {
                 accountManager.clearInvalid(email);
             }
 

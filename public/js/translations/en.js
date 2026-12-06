@@ -186,6 +186,7 @@ window.translations.en = {
     main: "Main",
     system: "System",
     refreshData: "Refresh Data",
+    clearBanMark: "Ban lifted? Try this account again",
     connectionLost: "Connection Lost",
     lastUpdated: "Last Updated",
     grepLogs: "grep logs...",

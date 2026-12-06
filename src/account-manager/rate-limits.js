@@ -204,6 +204,38 @@ export function markRateLimited(accounts, email, resetMs = null, modelId) {
 }
 
 /**
+ * Whether an invalid reason is a Terms of Service ban. Google disables Gemini
+ * for these accounts, and neither a restart nor a token refresh changes that,
+ * so the mark is kept on disk and across restarts (unlike transient reasons
+ * such as a failed token refresh, which get a fresh chance on restart).
+ * @param {string|null|undefined} reason - account.invalidReason
+ * @returns {boolean}
+ */
+export function isBanReason(reason) {
+    const lower = String(reason || '').toLowerCase();
+    return lower.includes('banned') || lower.includes('terms of service');
+}
+
+/**
+ * Whether an account carries a ToS ban mark.
+ * @param {Object} account
+ * @returns {boolean}
+ */
+export function isBanned(account) {
+    return Boolean(account?.isInvalid && isBanReason(account.invalidReason));
+}
+
+/**
+ * Whether an account's invalid mark needs the user to act (a ToS ban, or a
+ * Google verification page), so a restart or a token refresh must not clear it.
+ * @param {Object} account
+ * @returns {boolean}
+ */
+export function hasLastingInvalidMark(account) {
+    return Boolean(account?.isInvalid && (account.verifyUrl || isBanReason(account.invalidReason)));
+}
+
+/**
  * Mark an account as invalid (credentials need re-authentication)
  *
  * @param {Array} accounts - Array of account objects

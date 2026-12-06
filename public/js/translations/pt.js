@@ -163,6 +163,7 @@ window.translations.pt = {
     main: "Principal",
     system: "Sistema",
     refreshData: "Atualizar Dados",
+    clearBanMark: "Banimento removido? Tentar esta conta novamente",
     connectionLost: "Conexão Perdida",
     lastUpdated: "Última Atualização",
     grepLogs: "grep logs...",
