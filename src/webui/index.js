@@ -663,7 +663,7 @@ export function mountWebUI(app, dirname, accountManager) {
             }
 
             // If current password exists, verify old password
-            if (config.webuiPassword && config.webuiPassword !== oldPassword) {
+            if (config.webuiPassword && !safeEqual(String(oldPassword ?? ''), config.webuiPassword)) {
                 return res.status(403).json({
                     status: 'error',
                     error: 'Invalid current password'
