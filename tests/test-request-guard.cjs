@@ -121,6 +121,17 @@ async function runTests() {
         assert(!guard.isLoopbackAddress('10.0.0.5'));
     });
 
+    test('API key and WebUI password checks use safeEqual, not ===/!==', () => {
+        const fs = require('fs');
+        const path = require('path');
+        const server = fs.readFileSync(path.join(__dirname, '../src/server.js'), 'utf8');
+        const webui = fs.readFileSync(path.join(__dirname, '../src/webui/index.js'), 'utf8');
+        assert(!/[!=]==\s*config\.apiKey/.test(server) && !/config\.apiKey\s*[!=]==/.test(server),
+            'src/server.js compares config.apiKey with ===/!==');
+        assert(!/config\.webuiPassword\s*[!=]==/.test(webui) && !/[!=]==\s*config\.webuiPassword/.test(webui),
+            'src/webui/index.js compares config.webuiPassword with ===/!==');
+    });
+
     test('safeEqual compares correctly', () => {
         assert(guard.safeEqual('abc', 'abc'));
         assert(!guard.safeEqual('abc', 'abd'));
