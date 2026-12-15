@@ -8,7 +8,7 @@ A proxy server that exposes an **Anthropic-compatible API** backed by **Antigrav
 
 ![Antigravity Claude Proxy Banner](images/banner.png)
 
-> **Note:** We recommend using a secondary or throwaway Google account with this proxy. Don't use your main account, since accounts used this way may get banned.
+> **Note:** We recommend using a secondary or throwaway Google account with this proxy. Don't use your main account, since accounts used this way may get banned. See [Google's Terms of Service](https://policies.google.com/terms).
 
 ---
 
