@@ -142,6 +142,15 @@ export function convertContentToParts(content, isClaudeModel = false, isGeminiMo
                 responseContent = { result: texts || (imageParts.length > 0 ? 'Image attached' : '') };
             }
 
+            // A failed tool call (is_error: true) must not look like a success (#439).
+            // Gemini reads an "error" key in functionResponse.response as the
+            // failure details. Claude models keep the plain "result" shape: how
+            // Cloud Code passes other keys on to Claude is not verified.
+            if (block.is_error && !isClaudeModel && responseContent && typeof responseContent === 'object'
+                && !Array.isArray(responseContent) && 'result' in responseContent) {
+                responseContent = { error: responseContent.result };
+            }
+
             const functionResponse = {
                 name: block.tool_use_id || 'unknown',
                 response: responseContent
