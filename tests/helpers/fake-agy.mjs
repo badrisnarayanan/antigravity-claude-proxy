@@ -60,6 +60,7 @@ if (args.includes('models')) {
     }
     console.log('Fetching available models...');
     for (const level of ['low', 'medium', 'high']) console.log(`gemini-4-hydrogen-${level}\tGemini 4 Hydrogen (${level})`);
+    for (const level of ['low', 'medium', 'high']) console.log(`claude-opus-5-5-${level}\tClaude Opus 5.5 (${level})`);
     process.exit(0);
 }
 
@@ -152,7 +153,7 @@ function serveAcp() {
     const update = (sessionId, body) => send({ method: 'session/update', params: { sessionId, update: body } });
 
     const configOptions = (session) => [
-        { id: 'model', currentValue: session.model, options: [{ value: 'gemini-4-hydrogen' }, { value: 'other-model' }] },
+        { id: 'model', currentValue: session.model, options: [{ value: 'gemini-4-hydrogen' }, { value: 'other-model' }, { value: 'claude-opus-5-5' }] },
         { id: 'thought_level', currentValue: session.effort, options: ['low', 'medium', 'high'].map(value => ({ value })) }
     ];
 
