@@ -54,3 +54,14 @@ node tests/test-agy-backend.cjs      # agy backend with a fake agy (no server ne
 **`/api/strategy/health`** returns 403 unless dev mode is on.
 
 **agy backend** (`src/agy/`, `docs/agy-backend.md`): always run agy with `agyEnv()` — without `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` it shares the user's keychain sign-in. agy limits an MCP tool call to 3 minutes unless `mcp_config.json` has an `ide-tools` entry (`workspace.js`), reads new tools only when a turn starts, and reports model errors as reply text (`step-log.js` tells them apart). `tests/helpers/fake-agy.mjs` stands in for it.
+
+## Commits
+
+When committing straight to this repository (the maintainer's own sessions), set the author first:
+
+```bash
+git config user.name "Badri Narayanan S"
+git config user.email "59133612+badrisnarayanan@users.noreply.github.com"
+```
+
+Never commit with Claude as the author. Claude goes only in a `Co-Authored-By:` trailer. Contributors working in their own forks keep their own identity.
