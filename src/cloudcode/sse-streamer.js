@@ -43,11 +43,12 @@ export async function* streamSSEResponse(response, originalModel, requestContext
 
     while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        // When the stream closes, the last line may have no newline after it.
+        // It is still a whole event, so parse it too (#440).
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
+        buffer = done ? '' : (lines.pop() || '');
 
         for (const line of lines) {
             if (!line.startsWith('data:')) continue;
@@ -279,6 +280,8 @@ export async function* streamSSEResponse(response, originalModel, requestContext
                 logger.warn('[CloudCode] SSE parse error:', parseError.message);
             }
         }
+
+        if (done) break;
     }
 
     // Handle no content received - throw error to trigger retry in streaming-handler

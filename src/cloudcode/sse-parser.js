@@ -51,11 +51,12 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
 
     while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        // When the stream closes, the last line may have no newline after it.
+        // It is still a whole event, so parse it too (#440).
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
+        buffer = done ? '' : (lines.pop() || '');
 
         for (const line of lines) {
             if (!line.startsWith('data:')) continue;
@@ -109,6 +110,8 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
                 logger.debug('[CloudCode] SSE parse warning:', e.message, 'Raw:', jsonText.slice(0, 100));
             }
         }
+
+        if (done) break;
     }
 
     flushThinking();
