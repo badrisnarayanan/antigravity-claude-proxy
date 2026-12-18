@@ -182,6 +182,13 @@ async function runTests() {
         assert(await settingsOf({ model: 'gemini-9-unknown' }) === 'gemini-4-hydrogen/medium', 'unknown falls back');
     });
 
+    await test('a Claude id with its level, as /v1/models lists it, picks the account\'s Claude model', async () => {
+        assert(await settingsOf({ model: 'claude-opus-5-5-high' }) === 'claude-opus-5-5/high', 'listed Claude id');
+        assert(await settingsOf({ model: 'claude-opus-5-5-low[1m]', output_config: { effort: 'high' } }) === 'claude-opus-5-5/low', 'level in the name wins');
+        assert(await settingsOf({ model: 'claude-opus-5-5' }) === 'gemini-4-hydrogen/medium', 'plain Claude name keeps the configured model');
+        assert(await settingsOf({ model: 'claude-sonnet-5-5-high' }) === 'gemini-4-hydrogen/high', 'Claude id the account lacks falls back');
+    });
+
     await test('the reply names the model that answered', async () => {
         const message = await agy.sendMessage(request('SCENARIO:hello', { output_config: { effort: 'low' } }));
         assert(message.model === 'gemini-4-hydrogen-low', message.model);

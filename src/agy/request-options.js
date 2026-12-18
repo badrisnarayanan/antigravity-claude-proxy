@@ -13,13 +13,16 @@ import { pickDefaultModel, withoutLevel } from './models.js';
 // Upper bounds of Claude Code's thinking budgets for each of agy's levels.
 const BUDGET_LEVELS = [[4000, 'low'], [12000, 'medium'], [24000, 'high']];
 
+// A thinking level at the end of a Claude id, as `agy models` lists them.
+const CLAUDE_LEVEL = /-(low|medium|high|xhigh)$/;
+
 // Claude Code marks a long context window in the model name, as in "model[1m]".
 const withoutContextTag = (model) => String(model || '').replace(/\[[^\]]*\]$/, '');
 
 /** The thinking level for a request: its own wish first, then the setting. */
 export function effortFor(request) {
     const model = withoutContextTag(request.model);
-    const named = model.startsWith('gemini-') && model.match(/-(low|medium|high|xhigh)$/);
+    const named = /^(gemini|claude)-/.test(model) && model.match(/-(low|medium|high|xhigh)$/);
     if (named) return named[1];
 
     const effort = request.output_config?.effort;
@@ -44,8 +47,10 @@ export function closestEffort(wanted, offered) {
 
 /**
  * The agy model for a request. A model of the agy account picked by name (for
- * example with /model) is used; Claude names and unknown ones go to the
- * default model.
+ * example with /model) is used. A Claude id with its thinking level, as
+ * /v1/models lists it (claude-opus-5-5-high), names the account's Claude model.
+ * Plain Claude names, which Claude Code sends without any setting, and unknown
+ * ones go to the default model.
  * @param {string} requested
  * @param {string[]} offered - Model values of the agy account
  * @returns {string|null} null leaves agy's own default
@@ -56,6 +61,13 @@ export function modelFor(requested, offered) {
         if (offered.includes(name)) return name;
         if (offered.includes(withoutLevel(name))) return withoutLevel(name);
         if (name.startsWith('gemini-')) logger.warn(`[Agy] The agy account does not offer ${name}; using the default model`);
+        return pickDefaultModel(offered);
+    }
+    const level = name.match(CLAUDE_LEVEL);
+    if (level) {
+        const model = name.slice(0, -level[0].length);
+        if (offered.includes(model)) return model;
+        logger.warn(`[Agy] The agy account does not offer ${name}; using the default model`);
     }
     return pickDefaultModel(offered);
 }
