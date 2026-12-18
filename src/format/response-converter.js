@@ -8,6 +8,7 @@ import { fetch as undiciFetch } from 'undici';
 import { MIN_SIGNATURE_LENGTH, getModelFamily } from '../constants.js';
 import { getProxyDispatcher } from '../utils/proxy.js';
 import { cacheSignature, cacheThinkingSignature, cacheTrailingTextSignature } from './signature-cache.js';
+import { logger } from '../utils/logger.js';
 
 /**
  * Merge progressive Google Search groundingMetadata chunks from SSE streams
@@ -157,6 +158,33 @@ export function buildWebSearchBlocks(groundingMetadata) {
 }
 
 /**
+ * Gemini finish reasons that mean a Google filter stopped or blocked the reply.
+ * They map to Anthropic's "refusal" stop_reason instead of a normal end_turn (#441).
+ */
+const FILTER_FINISH_REASONS = new Set([
+    'SAFETY',
+    'RECITATION',
+    'BLOCKLIST',
+    'PROHIBITED_CONTENT',
+    'SPII',
+    'IMAGE_SAFETY',
+    'IMAGE_PROHIBITED_CONTENT',
+    'IMAGE_RECITATION'
+]);
+
+/**
+ * True when Google stopped or blocked the reply with a content filter:
+ * a filter finishReason on the candidate, or a blocked prompt.
+ *
+ * @param {string|undefined} finishReason - Candidate finishReason
+ * @param {Object|undefined} promptFeedback - Response promptFeedback
+ * @returns {boolean}
+ */
+export function isFilteredResponse(finishReason, promptFeedback) {
+    return FILTER_FINISH_REASONS.has(finishReason) || Boolean(promptFeedback?.blockReason);
+}
+
+/**
  * Convert Google Generative AI response to Anthropic Messages API format
  *
  * @param {Object} googleResponse - Google format response (the inner response object)
@@ -259,6 +287,9 @@ export function convertGoogleToAnthropic(googleResponse, model, requestContext =
         stopReason = 'tool_use';
     } else if (finishReason === 'MAX_TOKENS') {
         stopReason = 'max_tokens';
+    } else if (isFilteredResponse(finishReason, response.promptFeedback)) {
+        stopReason = 'refusal';
+        logger.warn(`[ResponseConverter] Google stopped the reply with a content filter (${finishReason || response.promptFeedback?.blockReason}), returning stop_reason refusal`);
     }
 
     // Extract usage metadata

@@ -39,6 +39,7 @@ const tests = [
     { name: 'Non-Streaming Stop Reason', file: 'test-non-streaming-stop-reason.cjs' },
     { name: 'Tool Result Errors (#439)', file: 'test-tool-result-error.cjs' },
     { name: 'SSE Last Line (#440)', file: 'test-sse-last-line.cjs' },
+    { name: 'Content Filter Refusal (#441)', file: 'test-filter-refusal.cjs' },
     { name: 'Identity Scrubbing', file: 'test-identity-scrub.cjs' },
     { name: 'System Prompt Placement', file: 'test-system-prompt-placement.cjs' },
     { name: 'Stop Sequences', file: 'test-stop-sequences.cjs' },

@@ -25,6 +25,7 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
     let usageMetadata = {};
     let finishReason = 'STOP';
     let groundingMetadata = null;
+    let promptFeedback = null;
 
     const flushThinking = () => {
         if (accumulatedThinkingText) {
@@ -69,6 +70,9 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
 
                 if (innerResponse.usageMetadata) {
                     usageMetadata = innerResponse.usageMetadata;
+                }
+                if (innerResponse.promptFeedback) {
+                    promptFeedback = innerResponse.promptFeedback;
                 }
 
                 const candidates = innerResponse.candidates || [];
@@ -130,6 +134,9 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
         candidates: [candidate],
         usageMetadata
     };
+    if (promptFeedback) {
+        accumulatedResponse.promptFeedback = promptFeedback;
+    }
 
     const partTypes = finalParts.map(p => p.thought ? 'thought' : (p.functionCall ? 'functionCall' : (p.inlineData ? 'inlineData' : 'text')));
     logger.debug('[CloudCode] Response received (SSE), part types:', partTypes);
