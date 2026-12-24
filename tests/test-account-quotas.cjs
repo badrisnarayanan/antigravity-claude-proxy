@@ -410,10 +410,14 @@ async function runTests() {
 
     await test('a refusal (4xx but 429) does not try the second endpoint', async () => {
         const { ANTIGRAVITY_ENDPOINT_FALLBACKS } = await import('../src/constants.js');
+        const { initProxy } = await import('../src/utils/proxy.js');
         assert(ANTIGRAVITY_ENDPOINT_FALLBACKS.length > 1, 'needs two endpoints to mean anything');
         const urls = [];
         const realFetch = globalThis.fetch;
         const statuses = [403, 429, 503];
+        // With HTTPS_PROXY set, requests go through undici's own fetch and skip the
+        // stubbed globalThis.fetch (and reach Google for real), so turn the proxy off here.
+        initProxy({});
         try {
             for (const status of statuses) {
                 urls.length = 0;
@@ -427,6 +431,7 @@ async function runTests() {
             }
         } finally {
             globalThis.fetch = realFetch;
+            initProxy(process.env);
         }
     });
 
@@ -518,9 +523,9 @@ async function runTests() {
     console.log('\n' + '═'.repeat(60));
     console.log(`Tests completed: ${passed} passed, ${failed} failed`);
 
-    if (failed > 0) {
-        process.exit(1);
-    }
+    // Exit either way: rate-limit-state.js keeps a 60 s cleanup interval running,
+    // so a run where every test passes would otherwise never end.
+    process.exit(failed > 0 ? 1 : 0);
 }
 
 runTests().catch(err => {

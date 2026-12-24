@@ -257,7 +257,7 @@ async function runTests() {
     await test('agy processes are closed after switching away', async () => {
         await sleep(300);
         const alive = [...new Set(journal().filter(e => e.event === 'start' && e.args.includes('--agent')).map(e => e.pid))]
-            .filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
+            .filter(isRunning);
         assert(alive.length === 0, `still running: ${alive}`);
     });
 
@@ -447,13 +447,26 @@ async function runTests() {
         await stopServer(server);
     });
 
+    // A process that has exited but was not yet reaped by its parent (a zombie) still
+    // answers kill(pid, 0). In containers whose PID 1 never reaps orphans, every
+    // stopped agy stays a zombie, so on Linux read its state and count Z as stopped.
+    function isRunning(pid) {
+        try { process.kill(pid, 0); } catch { return false; }
+        try {
+            const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+            return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+        } catch {
+            return true;
+        }
+    }
+
     await test('stopping the server stops agy', async () => {
         server = await startServer(['--backend=agy']);
         await message('SCENARIO:hello');
         await stopServer(server);
         await sleep(500);
         const alive = [...new Set(journal().filter(e => e.event === 'start').map(e => e.pid))]
-            .filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } });
+            .filter(isRunning);
         assert(alive.length === 0, `still running: ${alive}`);
     });
 
