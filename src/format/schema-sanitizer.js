@@ -477,6 +477,34 @@ function flattenTypeArrays(schema, nullableProps = null, currentPropName = null)
     return result;
 }
 
+// Deepest nesting (JSON levels) accepted in a tool definition. Real tool schemas
+// are far shallower; this keeps very deep ones from exhausting the call stack.
+export const MAX_TOOL_SCHEMA_DEPTH = 128;
+
+/**
+ * Reject tool definitions nested more than MAX_TOOL_SCHEMA_DEPTH levels deep.
+ * Walks iteratively so the check itself can't overflow the stack.
+ *
+ * @param {Array} tools - Anthropic request tools
+ * @throws {Error} invalid_request_error when a tool is nested too deeply
+ */
+export function assertToolSchemaDepth(tools) {
+    if (!Array.isArray(tools)) return;
+    tools.forEach((tool, index) => {
+        if (!tool || typeof tool !== 'object') return;
+        const stack = [[tool, 0]];
+        while (stack.length > 0) {
+            const [node, depth] = stack.pop();
+            if (depth > MAX_TOOL_SCHEMA_DEPTH) {
+                throw new Error(`invalid_request_error: tools[${index}] is nested more than ${MAX_TOOL_SCHEMA_DEPTH} levels deep`);
+            }
+            for (const value of Object.values(node)) {
+                if (value && typeof value === 'object') stack.push([value, depth + 1]);
+            }
+        }
+    });
+}
+
 /**
  * Sanitize JSON Schema for Antigravity API compatibility.
  * Uses allowlist approach - only permit known-safe JSON Schema features.
@@ -607,6 +635,9 @@ export function cleanSchema(schema) {
     if (!schema || typeof schema !== 'object') return schema;
     if (Array.isArray(schema)) return schema.map(cleanSchema);
 
+    // The passes below already walk the whole tree, so run them once here and
+    // finish each node in a single linear pass. Re-running them for every child
+    // made the work (and repeated description hints) grow with depth squared.
     let result = convertRefsToHints(schema);
 
     // Phase 1b: Add enum hints (preserves enum info in description)
@@ -626,6 +657,21 @@ export function cleanSchema(schema) {
 
     // Phase 2c: Flatten type arrays and update required for nullable
     result = flattenTypeArrays(result);
+
+    return finalizeSchema(result);
+}
+
+/**
+ * Final per-node cleanup for cleanSchema: strip unsupported keywords, convert
+ * types to Google format and fix up required/items. Visits each node once.
+ *
+ * @param {Object} result - Schema already processed by the cleanSchema passes
+ * @returns {Object} Cleaned schema
+ */
+function finalizeSchema(result) {
+    if (!result || typeof result !== 'object') return result;
+    if (Array.isArray(result)) return result.map(finalizeSchema);
+    result = { ...result };
 
     const unsupported = [
         'additionalProperties', 'default', '$schema', '$defs',
@@ -649,16 +695,16 @@ export function cleanSchema(schema) {
     if (result.properties && typeof result.properties === 'object') {
         const newProps = {};
         for (const [key, value] of Object.entries(result.properties)) {
-            newProps[key] = cleanSchema(value);
+            newProps[key] = finalizeSchema(value);
         }
         result.properties = newProps;
     }
 
     if (result.items) {
         if (Array.isArray(result.items)) {
-            result.items = result.items.map(cleanSchema);
+            result.items = result.items.map(finalizeSchema);
         } else if (typeof result.items === 'object') {
-            result.items = cleanSchema(result.items);
+            result.items = finalizeSchema(result.items);
         }
     }
 

@@ -28,6 +28,7 @@ import { isBanned, BANNED_REASON } from './account-manager/rate-limits.js';
 import { isBanError } from './cloudcode/rate-limit-state.js';
 import { clearAllSignatureCaches } from './format/signature-cache.js';
 import { geminiOutputSchema, assertGeminiStructuredResponse } from './format/structured-output.js';
+import { assertToolSchemaDepth } from './format/schema-sanitizer.js';
 import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
 import * as agyBackend from './agy/index.js';
 import { getStatus as getAgyStatus, listModels as listAgyModels } from './agy/account.js';
@@ -1031,7 +1032,10 @@ app.post('/v1/messages', async (req, res) => {
         };
 
         // Reject unsupported output formats before making a backend request.
-        if (backend === 'cloudcode') geminiOutputSchema(request);
+        if (backend === 'cloudcode') {
+            geminiOutputSchema(request);
+            assertToolSchemaDepth(request.tools);
+        }
         logger.info(`[API] Request for model: ${request.model}, stream: ${!!stream}`);
 
         // Debug: Log message structure to diagnose tool_use/tool_result ordering
