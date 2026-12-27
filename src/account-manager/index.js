@@ -428,7 +428,11 @@ export class AccountManager {
      * @returns {Promise<void>}
      */
     async saveToDisk() {
-        await saveAccounts(this.#configPath, this.#accounts, this.#settings, this.#currentIndex);
+        try {
+            await saveAccounts(this.#configPath, this.#accounts, this.#settings, this.#currentIndex);
+        } catch (error) {
+            logger.error('[AccountManager] Background saveToDisk failed:', error.message);
+        }
     }
 
     /**

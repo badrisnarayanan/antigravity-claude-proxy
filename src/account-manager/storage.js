@@ -4,7 +4,7 @@
  * Handles loading and saving account configuration to disk.
  */
 
-import { readFile, writeFile, mkdir, access, rename } from 'fs/promises';
+import { readFile, writeFile, mkdir, access, rename, unlink } from 'fs/promises';
 import { constants as fsConstants } from 'fs';
 import { dirname } from 'path';
 import { ACCOUNT_CONFIG_PATH } from '../constants.js';
@@ -162,10 +162,16 @@ export async function saveAccounts(configPath, accounts, settings, activeIndex) 
 
         // Atomic write: write to temp file then rename
         const tmpPath = configPath + '.tmp';
-        await writeFile(tmpPath, json);
-        await rename(tmpPath, configPath);
+        try {
+            await writeFile(tmpPath, json);
+            await rename(tmpPath, configPath);
+        } catch (writeError) {
+            await unlink(tmpPath).catch(() => {});
+            throw writeError;
+        }
     } catch (error) {
         logger.error('[AccountManager] Failed to save config:', error.message);
+        throw error;
     } finally {
         resolve();
     }
