@@ -152,6 +152,21 @@ export function convertAnthropicToGoogle(anthropicRequest) {
         processedMessages = closeToolLoopForThinking(messages, 'claude');
     }
 
+    // Build lookup map from tool_use IDs to tool names so functionResponse.name
+    // matches the original functionCall.name rather than synthetic toolu_* IDs.
+    const toolNamesById = new Map();
+    for (const msgList of [messages, processedMessages]) {
+        if (!Array.isArray(msgList)) continue;
+        for (const msg of msgList) {
+            if (!Array.isArray(msg?.content)) continue;
+            for (const block of msg.content) {
+                if (block?.type === 'tool_use' && block.id && block.name) {
+                    toolNamesById.set(block.id, block.name);
+                }
+            }
+        }
+    }
+
     // Convert messages to contents, then filter unsigned thinking blocks
     for (const msg of processedMessages) {
         let msgContent = msg.content;
@@ -165,7 +180,7 @@ export function convertAnthropicToGoogle(anthropicRequest) {
             msgContent = reorderAssistantContent(msgContent);
         }
 
-        const parts = convertContentToParts(msgContent, isClaudeModel, isGeminiModel);
+        const parts = convertContentToParts(msgContent, isClaudeModel, isGeminiModel, toolNamesById);
 
         // SAFETY: Google API requires at least one part per content message
         // This happens when all thinking blocks are filtered out (unsigned)

@@ -25,7 +25,7 @@ export function convertRole(role) {
  * @param {boolean} isGeminiModel - Whether the model is a Gemini model
  * @returns {Array} Google Generative AI parts array
  */
-export function convertContentToParts(content, isClaudeModel = false, isGeminiModel = false) {
+export function convertContentToParts(content, isClaudeModel = false, isGeminiModel = false, toolNamesById = null) {
     if (typeof content === 'string') {
         return [{ text: content }];
     }
@@ -151,8 +151,13 @@ export function convertContentToParts(content, isClaudeModel = false, isGeminiMo
                 responseContent = { error: responseContent.result };
             }
 
+            const resolvedName = (block.tool_use_id && toolNamesById?.get(block.tool_use_id))
+                || block.name
+                || block.tool_use_id
+                || 'unknown';
+
             const functionResponse = {
-                name: block.tool_use_id || 'unknown',
+                name: resolvedName,
                 response: responseContent
             };
 
