@@ -84,7 +84,7 @@
                 <circle cx="23.6" cy="8.6" r="2.2" fill="#d45bc2"/>
             </svg>
             <div class="flex items-baseline gap-2.5">
-                <span class="font-display text-[15px] font-bold text-white"
+                <span class="hidden min-[420px]:inline font-display text-[15px] font-bold text-white"
                     x-text="$store.global.t('systemName')">Antigravity</span>
                 <span class="hidden sm:inline text-xs text-gray-500"
                     x-text="$store.global.t('systemDesc')">Claude proxy</span>
@@ -94,6 +94,19 @@
         </div>
 
         <div class="flex items-center gap-3">
+            <!-- Backend switch -->
+            <div class="join shrink-0" role="radiogroup" :aria-label="$store.global.t('backendTitle')" :title="$store.global.t('backendDesc')">
+                <template x-for="option in ['cloudcode', 'agy']" :key="option">
+                    <button type="button" role="radio" class="btn btn-xs join-item"
+                        :data-testid="'backend-' + option"
+                        :aria-checked="$store.backend.name === option"
+                        :class="$store.backend.name === option ? 'bg-neon-purple border-neon-purple text-space-950' : 'bg-space-850 border-space-border text-gray-400'"
+                        :disabled="$store.backend.switching"
+                        @click="$store.backend.switchTo(option)"
+                        x-text="option === 'agy' ? 'agy' : 'Cloud Code'"></button>
+                </template>
+            </div>
+
             <!-- Connection Pill -->
             <div class="flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium border border-space-border transition-colors duration-300"
                 :class="connectionStatus === 'connected'
@@ -102,7 +115,7 @@
                 <div class="w-1.5 h-1.5 rounded-full"
                     :class="connectionStatus === 'connected' ? 'bg-neon-green' : (connectionStatus === 'connecting' ? 'bg-neon-yellow animate-pulse' : 'bg-neon-red')">
                 </div>
-                <span
+                <span class="hidden sm:inline"
                     x-text="connectionStatus === 'connected' ? $store.global.t('online') : (connectionStatus === 'disconnected' ? $store.global.t('offline') : $store.global.t('connecting'))"></span>
             </div>
 
@@ -433,6 +446,7 @@
     <script src="js/components/model-dropdown.js"></script>
     <script src="js/components/logs-viewer.js"></script>
     <script src="js/components/server-config.js"></script>
+    <script src="js/components/backend-settings.js"></script>
     <script src="js/components/add-account-modal.js"></script>
     <!-- 4. App (registers Alpine components from window.Components) -->
     <script src="app.js"></script>

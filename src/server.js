@@ -8,10 +8,11 @@ import express from 'express';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { sendMessage, sendMessageStream, listModels, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
+import { sendMessage, sendMessageStream, listModels, retrieveModel, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
 import { resolveModelAlias } from './cloudcode/model-resolver.js';
 import { addModelEffortAliases, resolveModelEffort } from './cloudcode/model-effort.js';
 import { createAccountQuotaReporter } from './cloudcode/quota-summary.js';
+import { createFreshCache } from './utils/fresh-cache.js';
 import { mountWebUI } from './webui/index.js';
 import { createRequestGuard, isAdminPath, safeEqual, toList } from './utils/request-guard.js';
 import { config } from './config.js';
@@ -24,8 +25,14 @@ import { ClientDisconnectedError } from './errors.js';
 import { firstEvent, writeEvents } from './utils/stream-response.js';
 import { AccountManager } from './account-manager/index.js';
 import { refreshAccountQuota, ModelCatalogRefresher } from './account-manager/model-catalog.js';
+import { isBanned, BANNED_REASON } from './account-manager/rate-limits.js';
+import { isBanError } from './cloudcode/rate-limit-state.js';
 import { clearAllSignatureCaches } from './format/signature-cache.js';
 import { geminiOutputSchema, assertGeminiStructuredResponse } from './format/structured-output.js';
+import { assertToolSchemaDepth } from './format/schema-sanitizer.js';
+import { getBackend, onBackendLeft, overrideBackend, backendArgument, BACKENDS } from './backend.js';
+import * as agyBackend from './agy/index.js';
+import { getStatus as getAgyStatus, listModels as listAgyModels } from './agy/account.js';
 import { routeWebSearchModel } from './format/web-search.js';
 import { formatDuration } from './utils/helpers.js';
 import { logger } from './utils/logger.js';
@@ -45,6 +52,16 @@ for (let i = 0; i < args.length; i++) {
     }
 }
 
+const BACKEND_FLAG = backendArgument(args);
+if (BACKEND_FLAG !== null) {
+    if (BACKENDS.includes(BACKEND_FLAG)) overrideBackend(BACKEND_FLAG);
+    else logger.warn(`[Startup] Unknown backend "${BACKEND_FLAG}". Valid options: ${BACKENDS.join(', ')}.`);
+}
+onBackendLeft(previous => {
+    if (previous === 'agy') agyBackend.retire();
+});
+process.once('exit', () => agyBackend.shutdown());
+
 const app = express();
 
 // Disable x-powered-by header for security
@@ -53,7 +70,7 @@ app.disable('x-powered-by');
 // Initialize account manager (will be fully initialized on first request or startup)
 export const accountManager = new AccountManager();
 
-// Per-account 5-hour and weekly quota for GET /v1/account-quotas (cached 60 s per account)
+// Per-account 5-hour and weekly quota for GET /v1/account-quotas (Google is asked once per 15 min per account; ?refresh=true once per minute)
 const accountQuotaReporter = createAccountQuotaReporter({ accountManager });
 
 // /v1/account-quotas lists account emails. With an API key set, the /v1 key
@@ -78,7 +95,9 @@ function guardAccountQuotasWithoutApiKey(req, res, next) {
 
 // Keeps each account's model list (quota.models) filled without the dashboard (#420)
 const modelCatalog = new ModelCatalogRefresher(accountManager, {
-    intervalMs: config.modelCatalogRefreshMs ?? 30 * 60 * 1000
+    intervalMs: config.modelCatalogRefreshMs ?? 30 * 60 * 1000,
+    // The agy backend leaves the account pool alone.
+    isActive: () => getBackend() === 'cloudcode'
 });
 
 // Track initialization status
@@ -117,6 +136,8 @@ async function ensureInitialized() {
  * which also starts the background model-list refresh. Never throws.
  */
 export function warmUp() {
+    // The agy backend uses its own account, not the pool.
+    if (getBackend() === 'agy') return;
     ensureInitialized().catch(err => {
         logger.debug(`[Server] Startup initialization deferred: ${err.message}`);
     });
@@ -175,7 +196,7 @@ app.use('/v1', (req, res, next) => {
         providedKey = xApiKey;
     }
 
-    if (!providedKey || providedKey !== config.apiKey) {
+    if (!providedKey || !safeEqual(providedKey, String(config.apiKey))) {
         logger.warn(`[API] Unauthorized request from ${req.ip}, invalid API key`);
         return res.status(401).json({
             type: 'error',
@@ -216,6 +237,11 @@ export function parseError(error) {
     let errorType = 'api_error';
     let statusCode = 500;
     let errorMessage = error.message;
+
+    if (error.anthropic) {
+        // The agy backend says itself what the client should see.
+        return { ...error.anthropic, errorMessage };
+    }
 
     if (error.message.startsWith('Network error:')) {
         // Couldn't reach Google at all (#384). Not a quota problem, so don't say it is.
@@ -310,17 +336,66 @@ app.post('/test/clear-signature-cache', (req, res) => {
     res.json({ success: true, message: 'All signature caches cleared' });
 });
 
+// Quotas shown by /health: reused for 5 minutes, and a ?refresh=true waits 60 s since the last read
+const HEALTH_QUOTA_TTL_MS = 5 * 60 * 1000;
+const HEALTH_QUOTA_REFRESH_MIN_MS = 60 * 1000;
+const healthQuotas = createFreshCache({
+    ttlMs: HEALTH_QUOTA_TTL_MS,
+    minRefreshMs: HEALTH_QUOTA_REFRESH_MIN_MS,
+    isFailure: result => result.error !== undefined
+});
+
+/** One account's model quotas as /health lists them, or its error */
+async function loadHealthQuotas(account) {
+    try {
+        const token = await accountManager.getTokenForAccount(account);
+        const projectId = account.subscription?.projectId || null;
+        const quotas = await getModelQuotas(token, projectId);
+
+        // Format quotas for readability
+        const models = {};
+        for (const [modelId, info] of Object.entries(quotas)) {
+            models[modelId] = {
+                remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
+                remainingFraction: info.remainingFraction,
+                resetTime: info.resetTime || null
+            };
+        }
+        return { models };
+    } catch (error) {
+        // Google refused with its ToS ban message: mark the account, as a chat request would
+        if (isBanError(error)) {
+            accountManager.markInvalid(account.email, BANNED_REASON);
+            return { error: BANNED_REASON };
+        }
+        return { error: error.message };
+    }
+}
+
 /**
  * Health check endpoint - Detailed status
  * Returns status of all accounts including rate limits and model quotas
  */
 app.get('/health', async (req, res) => {
     try {
+        if (getBackend() === 'agy') {
+            const agy = await getAgyStatus();
+            const ready = agy.installed && agy.signedIn !== false;
+            return res.status(ready ? 200 : 503).json({
+                status: ready ? 'ok' : 'error',
+                backend: 'agy',
+                timestamp: new Date().toISOString(),
+                agy
+            });
+        }
+
         await ensureInitialized();
         const start = Date.now();
 
         const status = accountManager.getStatus();
         const allAccounts = accountManager.getAllAccounts();
+
+        const forceRefresh = req.query.refresh === 'true';
 
         // Fetch quotas for each account in parallel to get detailed model info
         const accountDetails = await Promise.allSettled(
@@ -341,44 +416,29 @@ app.get('/health', async (req, res) => {
 
                 // Skip invalid accounts for quota check
                 if (account.isInvalid) {
-                    const isBanned = account.invalidReason?.toLowerCase().includes('banned') || 
-                                     account.invalidReason?.toLowerCase().includes('terms of service');
                     return {
                         ...baseInfo,
-                        status: isBanned ? 'banned' : 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };
                 }
 
-                try {
-                    const token = await accountManager.getTokenForAccount(account);
-                    const projectId = account.subscription?.projectId || null;
-                    const quotas = await getModelQuotas(token, projectId);
-
-                    // Format quotas for readability
-                    const formattedQuotas = {};
-                    for (const [modelId, info] of Object.entries(quotas)) {
-                        formattedQuotas[modelId] = {
-                            remaining: info.remainingFraction !== null ? `${Math.round(info.remainingFraction * 100)}%` : 'N/A',
-                            remainingFraction: info.remainingFraction,
-                            resetTime: info.resetTime || null
-                        };
-                    }
-
-                    return {
-                        ...baseInfo,
-                        status: isRateLimited ? 'rate-limited' : 'ok',
-                        models: formattedQuotas
-                    };
-                } catch (error) {
+                // Quotas cost Google calls, so a monitor probing /health reuses them (#435)
+                const quotaResult = await healthQuotas.get(account.email, () => loadHealthQuotas(account), { refresh: forceRefresh });
+                if (quotaResult.error !== undefined) {
                     return {
                         ...baseInfo,
                         status: 'error',
-                        error: error.message,
+                        error: quotaResult.error,
                         models: {}
                     };
                 }
+                return {
+                    ...baseInfo,
+                    status: isRateLimited ? 'rate-limited' : 'ok',
+                    models: quotaResult.models
+                };
             })
         );
 
@@ -427,6 +487,23 @@ app.get('/health', async (req, res) => {
  */
 app.get('/account-limits', async (req, res) => {
     try {
+        // The agy backend leaves the account pool alone.
+        if (getBackend() === 'agy') {
+            if (req.query.format === 'table') {
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                return res.send('The agy backend uses one account: see its quota with "acc agy status". Account limits apply to the Cloud Code backend.');
+            }
+            return res.json({
+                backend: 'agy',
+                timestamp: new Date().toLocaleString(),
+                totalAccounts: 0,
+                models: [],
+                modelConfig: config.modelMapping || {},
+                accounts: [],
+                ...(req.query.includeHistory === 'true' ? { history: usageStats.getHistory() } : {})
+            });
+        }
+
         await ensureInitialized();
         const allAccounts = accountManager.getAllAccounts();
         const format = req.query.format || 'json';
@@ -434,11 +511,12 @@ app.get('/account-limits', async (req, res) => {
 
         const results = await Promise.allSettled(
             allAccounts.map(async (account) => {
-                // Skip invalid accounts
+                // Skip invalid accounts (a saved ToS ban shows as banned, so the
+                // dashboard offers Appeal, and Refresh to clear it once lifted)
                 if (account.isInvalid) {
                     return {
                         email: account.email,
-                        status: 'invalid',
+                        status: isBanned(account) ? 'banned' : 'invalid',
                         error: account.invalidReason,
                         models: {}
                     };
@@ -692,6 +770,8 @@ app.post('/refresh-token', async (req, res) => {
  */
 app.get('/v1/models', async (req, res) => {
     try {
+        if (getBackend() === 'agy') return res.json(await listAgyModels());
+
         await ensureInitialized();
         const { account } = accountManager.selectAccount();
         if (!account) {
@@ -708,10 +788,54 @@ app.get('/v1/models', async (req, res) => {
         res.json(addModelEffortAliases(models));
     } catch (error) {
         logger.error('[API] Error listing models:', error);
-        res.status(500).json({
+        res.status(error.anthropic?.statusCode || 500).json({
             type: 'error',
             error: {
-                type: 'api_error',
+                type: error.anthropic?.errorType || 'api_error',
+                message: error.message
+            }
+        });
+    }
+});
+
+/**
+ * Retrieve one model (Anthropic Models API format), so clients can read its
+ * context window (max_input_tokens) and output cap (max_tokens) (#430).
+ */
+app.get('/v1/models/:modelId', async (req, res) => {
+    const notFound = () => res.status(404).json({
+        type: 'error',
+        error: {
+            type: 'not_found_error',
+            message: `model: ${req.params.modelId}`
+        }
+    });
+    try {
+        if (getBackend() === 'agy') {
+            const model = (await listAgyModels()).data.find(m => m.id === req.params.modelId);
+            return model ? res.json(model) : notFound();
+        }
+
+        await ensureInitialized();
+        const { account } = accountManager.selectAccount();
+        if (!account) {
+            return res.status(503).json({
+                type: 'error',
+                error: {
+                    type: 'api_error',
+                    message: 'No accounts available'
+                }
+            });
+        }
+        const token = await accountManager.getTokenForAccount(account);
+        const model = await retrieveModel(token, req.params.modelId);
+        return model ? res.json(model) : notFound();
+    } catch (error) {
+        logger.error('[API] Error retrieving model:', error);
+        res.status(error.anthropic?.statusCode || 500).json({
+            type: 'error',
+            error: {
+                type: error.anthropic?.errorType || 'api_error',
                 message: error.message
             }
         });
@@ -722,12 +846,16 @@ app.get('/v1/models', async (req, res) => {
  * Account quotas endpoint - the 5-hour and weekly window of each quota group
  * for every account. Under /v1, so the API key protects it; with no API key
  * set, the WebUI request guard protects it. Each account's result is cached
- * for 60 s; one account's failure does not fail the reply.
+ * for 60 s, and Google is asked about an account at most every 15 minutes
+ * (?refresh=true: every minute); one account's failure does not fail the reply.
  */
+const noPoolQuotas = () => ({ backend: 'agy', fetchedAt: new Date().toISOString(), accounts: [] });
+
 app.get('/v1/account-quotas', guardAccountQuotasWithoutApiKey, async (req, res) => {
     try {
+        if (getBackend() === 'agy') return res.json(noPoolQuotas());
         await ensureInitialized();
-        res.json(await accountQuotaReporter.getAccountQuotas());
+        res.json(await accountQuotaReporter.getAccountQuotas({ refresh: req.query.refresh === 'true' }));
     } catch (error) {
         logger.error('[API] Error fetching account quotas:', error);
         res.status(500).json({
@@ -746,8 +874,9 @@ app.get('/v1/account-quotas', guardAccountQuotasWithoutApiKey, async (req, res) 
  */
 app.get('/api/account-quotas', async (req, res) => {
     try {
+        if (getBackend() === 'agy') return res.json({ status: 'ok', ...noPoolQuotas() });
         await ensureInitialized();
-        res.json({ status: 'ok', ...(await accountQuotaReporter.getAccountQuotas()) });
+        res.json({ status: 'ok', ...(await accountQuotaReporter.getAccountQuotas({ refresh: req.query.refresh === 'true' })) });
     } catch (error) {
         logger.error('[WebUI] Error fetching account quotas:', error);
         res.status(500).json({ status: 'error', error: error.message });
@@ -769,6 +898,74 @@ app.post('/v1/messages/count_tokens', (req, res) => {
 });
 
 /**
+ * Cloud Code only: resolve the requested model against what the accounts offer
+ * and make sure an account can serve it.
+ * @returns {Promise<string>} The model id to request
+ */
+async function resolvePoolModel(model, { tools, tool_choice, effort }) {
+    let requestedModel = model;
+    const { account: validationAccount } = accountManager.selectAccount();
+    let validationToken = null;
+    let validationProjectId = null;
+    let availableModels = null;
+    if (validationAccount) {
+        validationToken = await accountManager.getTokenForAccount(validationAccount);
+        validationProjectId = validationAccount.subscription?.projectId || null;
+        availableModels = await getAvailableModelIds(validationToken, validationProjectId);
+    }
+
+    // Resolve effort within the requested family before generic alias fallback.
+    const effortModel = resolveModelEffort(requestedModel, effort,
+        id => availableModels?.has(id) || accountManager.anyAccountOffers(id));
+    if (effortModel !== requestedModel) {
+        logger.info(`[Server] Resolved effort model ${requestedModel} -> ${effortModel}`);
+        requestedModel = effortModel;
+    } else {
+        // Resolve client aliases (claude-sonnet-5, claude-opus-5-5[1m], ...) and
+        // retired ids against the models the account offers right now, falling
+        // back to the static table only when the live list is unavailable.
+        const resolved = resolveModelAlias(requestedModel, availableModels, BUILTIN_MODEL_MAPPINGS);
+        if (resolved.model !== requestedModel) {
+            const how = resolved.source === 'live' ? 'live catalog' : resolved.source === 'static' ? 'built-in table' : 'exact';
+            logger.info(`[Server] Resolved model ${requestedModel} -> ${resolved.model} (${how})`);
+            requestedModel = resolved.model;
+        }
+    }
+
+    // Google Search grounding only works on Gemini models: a request that
+    // only asks for a web search (Claude Code's WebSearch tool) runs on a
+    // Gemini model when another model was picked.
+    const searchModel = routeWebSearchModel(requestedModel, { tools, tool_choice }, availableModels);
+    if (searchModel !== requestedModel) {
+        logger.info(`[Server] Web search request: running on ${searchModel} instead of ${requestedModel}`);
+        requestedModel = searchModel;
+    }
+
+    const modelId = requestedModel;
+
+    if (validationAccount) {
+        // The validation cache holds one account's model list, and tiers differ:
+        // a model any account offers is valid, and routing then picks an
+        // account that has it (#420).
+        const valid = accountManager.anyAccountOffers(modelId)
+            || await isValidModel(modelId, validationToken, validationProjectId);
+
+        if (!valid) {
+            throw new Error(`invalid_request_error: Invalid model: ${modelId}. Use /v1/models to see available models.`);
+        }
+    }
+
+    // Optimistic Retry: If ALL accounts are rate-limited for this model, reset them to force a fresh check.
+    // If we have some available accounts, we try them first.
+    if (accountManager.isAllRateLimited(modelId)) {
+        logger.warn(`[Server] All accounts rate-limited for ${modelId}. Resetting state for optimistic retry.`);
+        accountManager.resetAllRateLimits();
+    }
+
+    return modelId;
+}
+
+/**
  * Main messages endpoint - Anthropic Messages API compatible
  */
 
@@ -778,8 +975,10 @@ app.post('/v1/messages/count_tokens', (req, res) => {
  */
 app.post('/v1/messages', async (req, res) => {
     try {
+        // Fixed for the whole reply, so switching does not affect running ones
+        const backend = getBackend();
         // Ensure account manager is initialized
-        await ensureInitialized();
+        if (backend === 'cloudcode') await ensureInitialized();
 
         const {
             model,
@@ -806,61 +1005,9 @@ app.post('/v1/messages', async (req, res) => {
             requestedModel = targetModel;
         }
 
-        const { account: validationAccount } = accountManager.selectAccount();
-        let validationToken = null;
-        let validationProjectId = null;
-        let availableModels = null;
-        if (validationAccount) {
-            validationToken = await accountManager.getTokenForAccount(validationAccount);
-            validationProjectId = validationAccount.subscription?.projectId || null;
-            availableModels = await getAvailableModelIds(validationToken, validationProjectId);
-        }
-
-        // Resolve effort within the requested family before generic alias fallback.
-        const effortModel = resolveModelEffort(requestedModel, output_config?.effort,
-            id => availableModels?.has(id) || accountManager.anyAccountOffers(id));
-        if (effortModel !== requestedModel) {
-            logger.info(`[Server] Resolved effort model ${requestedModel} -> ${effortModel}`);
-            requestedModel = effortModel;
-        } else {
-            // Resolve remaining client aliases and retired ids against the live catalog.
-            const resolved = resolveModelAlias(requestedModel, availableModels, BUILTIN_MODEL_MAPPINGS);
-            if (resolved.model !== requestedModel) {
-                const how = resolved.source === 'live' ? 'live catalog' : resolved.source === 'static' ? 'built-in table' : 'exact';
-                logger.info(`[Server] Resolved model ${requestedModel} -> ${resolved.model} (${how})`);
-                requestedModel = resolved.model;
-            }
-        }
-
-        // Google Search grounding only works on Gemini models: a request that
-        // only asks for a web search (Claude Code's WebSearch tool) runs on a
-        // Gemini model when another model was picked.
-        const searchModel = routeWebSearchModel(requestedModel, { tools, tool_choice }, availableModels);
-        if (searchModel !== requestedModel) {
-            logger.info(`[Server] Web search request: running on ${searchModel} instead of ${requestedModel}`);
-            requestedModel = searchModel;
-        }
-
-        const modelId = requestedModel;
-
-        if (validationAccount) {
-            // The validation cache holds one account's model list, and tiers differ:
-            // a model any account offers is valid, and routing then picks an
-            // account that has it (#420).
-            const valid = accountManager.anyAccountOffers(modelId)
-                || await isValidModel(modelId, validationToken, validationProjectId);
-
-            if (!valid) {
-                throw new Error(`invalid_request_error: Invalid model: ${modelId}. Use /v1/models to see available models.`);
-            }
-        }
-
-        // Optimistic Retry: If ALL accounts are rate-limited for this model, reset them to force a fresh check.
-        // If we have some available accounts, we try them first.
-        if (accountManager.isAllRateLimited(modelId)) {
-            logger.warn(`[Server] All accounts rate-limited for ${modelId}. Resetting state for optimistic retry.`);
-            accountManager.resetAllRateLimits();
-        }
+        const modelId = backend === 'agy'
+            ? requestedModel
+            : await resolvePoolModel(requestedModel, { tools, tool_choice, effort: output_config?.effort });
 
         if (!messages || !Array.isArray(messages)) {
             return res.status(400).json({
@@ -894,7 +1041,10 @@ app.post('/v1/messages', async (req, res) => {
         };
 
         // Reject unsupported output formats before making a backend request.
-        geminiOutputSchema(request);
+        if (backend === 'cloudcode') {
+            geminiOutputSchema(request);
+            assertToolSchemaDepth(request.tools);
+        }
         logger.info(`[API] Request for model: ${request.model}, stream: ${!!stream}`);
 
         // Debug: Log message structure to diagnose tool_use/tool_result ordering
@@ -922,7 +1072,9 @@ app.post('/v1/messages', async (req, res) => {
             let slowStart = false;
 
             try {
-                const generator = sendMessageStream(request, accountManager, FALLBACK_ENABLED, { signal: clientGone.signal });
+                const generator = backend === 'agy'
+                    ? agyBackend.sendMessageStream(request, { signal: clientGone.signal })
+                    : sendMessageStream(request, accountManager, FALLBACK_ENABLED, { signal: clientGone.signal });
                 const firstResult = await firstEvent(res, generator, {
                     graceMs: STREAM_HEADER_GRACE_MS,
                     pingMs: STREAM_PING_INTERVAL_MS,
@@ -933,7 +1085,9 @@ app.post('/v1/messages', async (req, res) => {
                 });
                 if (slowStart) logger.info(`[API] First upstream event for ${modelId} after ${Date.now() - started}ms`);
 
-                usageStats.track(modelId);
+                // agy answers every Claude model name with its own model
+                const answeredBy = backend === 'agy' && firstResult.value?.message?.model;
+                usageStats.track(answeredBy || modelId);
                 await writeEvents(res, generator, firstResult);
 
             } catch (error) {
@@ -970,6 +1124,14 @@ app.post('/v1/messages', async (req, res) => {
                 res.off('close', onClose);
             }
 
+        } else if (backend === 'agy') {
+            const clientGone = new AbortController();
+            res.on('close', () => {
+                if (!res.writableFinished) clientGone.abort(new ClientDisconnectedError());
+            });
+            const response = await agyBackend.sendMessage(request, { signal: clientGone.signal });
+            usageStats.track(response.model);
+            res.json(response);
         } else {
             const response = await sendMessage(request, accountManager, FALLBACK_ENABLED);
             assertGeminiStructuredResponse(request, response);

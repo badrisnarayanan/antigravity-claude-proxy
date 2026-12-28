@@ -5,13 +5,13 @@
             <h1 class="font-display text-[1.5rem] leading-tight font-bold text-white tracking-[-0.01em]" x-text="$store.global.t('models')">
                 Models
             </h1>
-            <p class="text-sm text-gray-500" x-text="$store.global.t('modelsPageDesc')">
+            <p class="text-sm text-gray-500" x-show="$store.backend.name !== 'agy'" x-text="$store.global.t('modelsPageDesc')">
                 Real-time quota and status for all available models.
             </p>
         </div>
 
         <!-- Search Bar -->
-        <div class="relative w-72 h-9">
+        <div class="relative w-72 h-9" x-show="$store.backend.name !== 'agy'">
             <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                 <svg class="h-4 w-4 text-gray-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -37,6 +37,54 @@
         </div>
     </div>
 
+    <!-- agy backend: the models of its account -->
+    <div x-cloak x-show="$store.backend.name === 'agy'" class="space-y-4" data-testid="agy-models"
+        x-effect="if ($store.global.activeTab === 'models' && $store.backend.name === 'agy') $store.backend.showAgy()">
+        <p class="text-xs text-gray-500" x-text="$store.global.t('agyModelsDesc')"></p>
+        <div x-show="$store.backend.missingModel" role="alert" data-testid="agy-model-gone"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neon-yellow/40 bg-neon-yellow/5 px-4 py-3">
+            <span class="text-xs text-gray-300"
+                x-text="$store.global.t('agyModelGone', {model: $store.backend.missingModel, active: $store.backend.defaultModel})"></span>
+        </div>
+        <div class="view-card !p-0">
+            <table class="w-full">
+                <thead>
+                    <tr class="bg-space-900/50 border-b border-space-border/50">
+                        <th class="pl-6 py-3 text-left text-[11px] font-medium text-gray-500" x-text="$store.global.t('agyModel')"></th>
+                        <th class="py-3 text-left text-[11px] font-medium text-gray-500" x-text="$store.global.t('agyLevels')"></th>
+                        <th class="py-3 pr-6 text-right text-[11px] font-medium text-gray-500"></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="model in $store.backend.models" :key="model">
+                        <tr class="border-b border-space-border/30 last:border-0" data-testid="agy-model-row">
+                            <td class="pl-6 py-3 font-mono text-xs text-gray-200" x-text="model"></td>
+                            <td class="py-3">
+                                <div class="flex flex-wrap gap-1">
+                                    <template x-for="id in $store.backend.idsOf(model)" :key="id">
+                                        <span class="font-mono text-[11px] px-1.5 py-0.5 rounded border border-space-border text-gray-400"
+                                            :title="'/model ' + id" x-text="id === model ? id : id.slice(model.length + 1)"></span>
+                                    </template>
+                                </div>
+                            </td>
+                            <td class="py-3 pr-6 text-right">
+                                <span x-show="model === $store.backend.agy?.model" class="text-[11px] text-neon-green" x-text="$store.global.t('agyDefaultModel')"></span>
+                                <button type="button" x-show="$store.backend.agy && model !== $store.backend.agy.model"
+                                    class="btn btn-xs btn-ghost text-neon-cyan" @click="$store.backend.saveSetting('model', model)"
+                                    x-text="$store.global.t('agyMakeDefault')"></button>
+                            </td>
+                        </tr>
+                    </template>
+                    <tr x-show="!$store.backend.models.length">
+                        <td colspan="3" class="py-10 text-center text-xs text-gray-500" x-text="$store.global.t('agyNoModels')"></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- The account pool's models and quotas -->
+    <div x-show="$store.backend.name !== 'agy'" class="contents">
     <!-- Controls -->
     <div class="view-card !p-4 flex flex-col lg:flex-row items-center justify-between gap-4">
         <div class="flex flex-col md:flex-row items-center gap-4 w-full lg:w-auto flex-wrap">
@@ -427,4 +475,5 @@
         </table>
     </div>
 </div>
+    </div>
 </div>

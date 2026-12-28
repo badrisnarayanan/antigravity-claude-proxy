@@ -35,7 +35,7 @@
                     </svg>
                     <span x-text="$store.global.t('tabClaude')">Claude CLI</span>
                 </button>
-                <button @click="$store.global.settingsTab = 'models'"
+                <button @click="$store.global.settingsTab = 'models'" x-show="$store.backend.name !== 'agy'"
                     class="pb-3 border-b-2 transition-colors font-medium text-sm flex items-center gap-2 whitespace-nowrap"
                     :class="$store.global.settingsTab === 'models' ? 'border-neon-purple text-white' : 'border-transparent text-gray-500 hover:text-gray-300'">
                     <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24"
@@ -297,7 +297,8 @@
                             class="select select-sm bg-space-800 border-space-border text-white flex-1 font-mono text-xs"
                             :disabled="presets.length === 0" :value="selectedPresetName"
                             @change="onPresetSelect($event.target.value)" aria-label="Select preset">
-                            <option value="" disabled x-show="presets.length === 0">No presets available</option>
+                            <option value="" disabled x-show="!selectedPresetName" :selected="!selectedPresetName"
+                                x-text="presets.length === 0 ? 'No presets available' : $store.global.t('choosePreset')">No presets available</option>
                             <template x-for="preset in presets" :key="preset.name">
                                 <option :value="preset.name" x-text="preset.name"
                                     :selected="preset.name === selectedPresetName"></option>
@@ -1062,6 +1063,51 @@
             <!-- Tab 4: Server Configuration -->
             <div x-show="$store.global.settingsTab === 'server'" x-data="window.Components.serverConfig()"
                 class="space-y-6 animate-fade-in pb-10">
+                <!-- agy defaults. The backend itself is switched in the top bar. -->
+                <div x-show="$store.backend.name === 'agy'" x-cloak class="view-card space-y-4" data-testid="agy-settings-card"
+                    x-effect="if ($store.global.activeTab === 'settings' && $store.global.settingsTab === 'server' && $store.backend.name === 'agy') $store.backend.showAgy()">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h4 class="text-sm font-bold text-white mb-0.5" x-text="$store.global.t('backendAgy')">Antigravity CLI (agy)</h4>
+                            <p class="text-xs text-gray-500" x-text="$store.global.t('backendAgyNote')"></p>
+                        </div>
+                        <button type="button" class="btn btn-xs btn-outline border-neon-cyan/40 text-neon-cyan"
+                            data-testid="agy-manage-account" @click="$store.global.activeTab = 'accounts'"
+                            x-text="$store.global.t('agyManageAccount')"></button>
+                    </div>
+                    <div x-show="$store.backend.missingModel" role="alert" data-testid="agy-model-gone"
+                        class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neon-yellow/40 bg-neon-yellow/5 px-4 py-3">
+                        <span class="text-xs text-gray-300"
+                            x-text="$store.global.t('agyModelGone', {model: $store.backend.missingModel, active: $store.backend.defaultModel})"></span>
+                        <button type="button" class="btn btn-xs btn-outline border-neon-yellow/40 text-neon-yellow"
+                            @click="$store.global.activeTab = 'models'" x-text="$store.global.t('agyChooseModel')"></button>
+                    </div>
+                    <template x-if="$store.backend.agy">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <label class="form-control">
+                            <span class="label-text text-xs text-gray-400 mb-1" x-text="$store.global.t('agyModel')"></span>
+                            <select class="select select-sm bg-space-800 border-space-border text-white font-mono text-xs" data-testid="agy-model"
+                                @change="$store.backend.saveSetting('model', $event.target.value)">
+                                <template x-for="model in [...new Set([$store.backend.agy.model, ...$store.backend.models])]" :key="model">
+                                    <option :value="model" x-text="model" :selected="model === $store.backend.agy.model"></option>
+                                </template>
+                            </select>
+                            <span class="text-[11px] text-gray-500 mt-1" x-text="$store.global.t('agyModelDesc')"></span>
+                        </label>
+                        <label class="form-control">
+                            <span class="label-text text-xs text-gray-400 mb-1" x-text="$store.global.t('agyEffort')"></span>
+                            <select class="select select-sm bg-space-800 border-space-border text-white font-mono text-xs" data-testid="agy-effort"
+                                @change="$store.backend.saveSetting('effort', $event.target.value)">
+                                <template x-for="level in ['low', 'medium', 'high', 'xhigh']" :key="level">
+                                    <option :value="level" x-text="level" :selected="level === $store.backend.agy.effort"></option>
+                                </template>
+                            </select>
+                            <span class="text-[11px] text-gray-500 mt-1" x-text="$store.global.t('agyEffortDesc')"></span>
+                        </label>
+                    </div>
+                    </template>
+                </div>
+
                 <!-- 🔐 Security Section -->
                 <div class="view-card border-neon-yellow/20 bg-neon-yellow/5">
                     <div class="flex items-center justify-between">
@@ -1094,6 +1140,8 @@
                     </div>
                 </div>
 
+                <!-- Presets tune the account pool -->
+                <div x-show="$store.backend.name !== 'agy'" class="space-y-6">
                 <!-- Server Configuration Presets -->
                 <div class="card bg-space-900/30 border border-neon-purple/30 p-5">
                     <div class="flex items-center justify-between mb-4">
@@ -1292,6 +1340,8 @@
                     </p>
                 </div>
 
+                </div>
+
                 <!-- Save Server Preset Modal -->
                 <dialog id="save_server_preset_modal" class="modal">
                     <div class="modal-box bg-space-900 border border-space-border max-w-sm">
@@ -1485,7 +1535,7 @@
                     </div>
 
                     <!-- Token Cache -->
-                    <div class="form-control view-card border-space-border/50 hover:border-neon-green/50">
+                    <div x-show="$store.backend.name !== 'agy'" class="form-control view-card border-space-border/50 hover:border-neon-green/50">
                         <div class="flex items-center justify-between">
                             <div class="flex flex-col gap-1">
                                 <span class="text-sm font-medium text-gray-200"
@@ -1507,7 +1557,7 @@
                     </div>
 
                     <!-- Max Accounts -->
-                    <div class="form-control view-card border-space-border/50 hover:border-neon-cyan/50">
+                    <div x-show="$store.backend.name !== 'agy'" class="form-control view-card border-space-border/50 hover:border-neon-cyan/50">
                         <label class="label pt-0">
                             <span class="label-text text-gray-400 text-xs">Max Accounts</span>
                             <span class="label-text-alt font-mono text-neon-cyan text-xs font-semibold"
@@ -1527,6 +1577,8 @@
                     </div>
                 </div>
 
+                <!-- Account pool selection and retries -->
+                <div x-show="$store.backend.name !== 'agy'" class="space-y-6">
                 <!-- 🔀 Account Selection Strategy -->
                 <div class="space-y-3">
                     <div class="flex items-center gap-2 mb-1 px-1">
@@ -1917,6 +1969,8 @@
                             </div>
                         </div>
                     </div>
+                </div>
+
                 </div>
 
                 <!-- ℹ️ Info Notice -->

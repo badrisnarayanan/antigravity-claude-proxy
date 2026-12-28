@@ -37,6 +37,9 @@ const tests = [
     { name: 'Gemini Structured Output', file: 'test-gemini-structured-output.cjs' },
     { name: 'Web Search Grounding', file: 'test-web-search.cjs' },
     { name: 'Non-Streaming Stop Reason', file: 'test-non-streaming-stop-reason.cjs' },
+    { name: 'Tool Result Errors (#439)', file: 'test-tool-result-error.cjs' },
+    { name: 'SSE Last Line (#440)', file: 'test-sse-last-line.cjs' },
+    { name: 'Content Filter Refusal (#441)', file: 'test-filter-refusal.cjs' },
     { name: 'Identity Scrubbing', file: 'test-identity-scrub.cjs' },
     { name: 'System Prompt Placement', file: 'test-system-prompt-placement.cjs' },
     { name: 'Stop Sequences', file: 'test-stop-sequences.cjs' },
@@ -48,11 +51,15 @@ const tests = [
     { name: 'Account Quotas', file: 'test-account-quotas.cjs' },
     { name: '403 Account Rotation (Unit)', file: 'test-403-account-rotation.cjs' },
     { name: '403 Account Rotation (Integration)', file: 'test-403-integration.cjs' },
+    { name: 'Ban Mark Survives Restart', file: 'test-ban-persistence.cjs' },
+    { name: 'Quota Check Notices a Ban', file: 'test-quota-ban-detection.cjs' },
     { name: 'Model Registry & Routing', file: 'test-model-registry.cjs' },
     { name: 'Version Detection', file: 'test-version-detection.js' },
     { name: 'Usage Stats & Model Tracking', file: 'test-usage-stats.js' },
     { name: 'CLI Launch (#409)', file: 'test-cli-launch.cjs' },
-    { name: 'Network Errors & DNS Order (#384)', file: 'test-network-errors.cjs' }
+    { name: 'Network Errors & DNS Order (#384)', file: 'test-network-errors.cjs' },
+    { name: 'agy Backend (fake agy)', file: 'test-agy-backend.cjs' },
+    { name: 'agy Backend Server (fake agy)', file: 'test-agy-server.cjs' }
 ];
 
 async function runTest(test) {

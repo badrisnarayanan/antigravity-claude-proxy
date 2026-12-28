@@ -20,6 +20,8 @@ By using this software, you acknowledge and accept the following:
 
 - **Account risk**: Providers may detect this usage pattern and take punitive action, including suspension, permanent ban, or loss of access to paid subscriptions.
 
+- **agy backend**: Google's Antigravity terms forbid using the Antigravity CLI as a model backend for another agent, and the [agy backend](agy-backend.md) also rewrites the client's name in the system prompt. Use it with a spare account.
+
 - **No guarantees**: Providers may change APIs, authentication, or policies at any time, which can break this method without notice.
 
 - **Assumption of risk**: You assume all legal, financial, and technical risks. The authors and contributors of this project bear no responsibility for any consequences arising from your use.

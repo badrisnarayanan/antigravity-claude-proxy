@@ -34,7 +34,9 @@ window.Components.modelDropdown = (field, labelKey, accentColor) => ({
     },
 
     get filteredModels() {
-        const models = this.$store.data.models || [];
+        const backend = this.$store.backend;
+        // In agy mode only the agy account's models can answer.
+        const models = (backend?.name === 'agy' ? backend.modelIds : this.$store.data.models) || [];
         if (!this.searchTerm) return models;
         const term = this.searchTerm.toLowerCase();
         return models.filter(m => m.toLowerCase().includes(term));

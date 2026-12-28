@@ -40,6 +40,12 @@ curl http://localhost:8080/v1/models
 unversioned duplicate aliases `gemini-pro-agent` / `gemini-3-flash-agent`. Hidden ids
 still work if configured explicitly (e.g. `ANTHROPIC_MODEL=gemini-3.1-pro-low`).
 
+The list is sorted by model line, then variant (`low`, `medium`, `high`, `xhigh`, then `tiered`,
+`sonar`, `lite`). Each entry carries `max_input_tokens` (context window) and `max_tokens`
+(output cap) as Cloud Code reports them for your account, in the Anthropic Models API format,
+so clients that read them see the real 1M context. A limit Cloud Code doesn't report is
+left out. `GET /v1/models/<id>` returns one model the same way.
+
 Gemini models include full thinking support with `thoughtSignature` handling for multi-turn conversations.
 
 ## New / Codename Models (e.g. Gemini 4 "Argon")
@@ -74,6 +80,12 @@ A model shows up in `/v1/models` as soon as the backend returns it for your acco
 > The bare id `gemini-4-argon` is the Gemini API name and returns `404 NOT_FOUND` on this backend.
 > No id is hardcoded: check `curl http://localhost:8080/v1/models` for what your account gets.
 
+## agy Backend Models
+
+With the [agy backend](agy-backend.md), the models are the ones `agy models` lists for your account (for example `gemini-4-hydrogen-low` to `-xhigh`), and `GET /v1/models` lists them. Claude model names go to the default agy model. Pick another with `/model <id>`; the ending sets the thinking level.
+
 ## Web Search (Claude Code's WebSearch tool)
+
+With the [agy backend](agy-backend.md), agy's own Google Search answers it instead; the rest of this section describes Cloud Code.
 
 Anthropic's server-side `web_search` tool runs on Google Search grounding. Grounding only works on Gemini models, so when a request only asks for a web search (as Claude Code's WebSearch tool does) and the picked model is a Claude model, the proxy runs that one request on a Gemini model the account offers (a Flash model at low effort when there is one) and logs `Web search request: running on <gemini model> instead of <model>`. Your conversation itself stays on the model you picked. `allowed_domains` and `blocked_domains` are passed to the model as instructions, not as a hard filter.

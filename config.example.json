@@ -19,6 +19,17 @@
 
   "port": 8080,
 
+  "backend": "cloudcode",
+  "_backend_comment": "'cloudcode' (default, account pool) or 'agy' (Google's Antigravity CLI, one account). Switch with 'acc backend agy' or the dashboard. See docs/agy-backend.md.",
+  "agy": {
+    "model": "gemini-4-hydrogen",
+    "effort": "medium",
+    "binary": "",
+    "maxProcesses": 4,
+    "responseTimeoutSeconds": 300,
+    "webSearch": true
+  },
+
   "antigravityClientVersion": "",
   "antigravityIdeVersion": "",
   "_antigravityVersion_comment": "Optional. Antigravity version sent as X-Client-Version / User-Agent (copy 'version' / 'ideVersion' from Antigravity's product.json). Auto-detected when Antigravity is installed locally. The backend hides newer models from outdated client versions. Env vars ANTIGRAVITY_CLIENT_VERSION / FALLBACK_ANTIGRAVITY_VERSION take precedence.",

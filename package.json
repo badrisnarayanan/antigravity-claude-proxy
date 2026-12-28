@@ -25,6 +25,9 @@
     "accounts:list": "node src/cli/accounts.js list",
     "accounts:remove": "node src/cli/accounts.js remove",
     "accounts:verify": "node src/cli/accounts.js verify",
+    "accounts:unban": "node src/cli/accounts.js unban",
+    "backend": "node bin/cli.js backend",
+    "agy": "node bin/cli.js agy",
     "test": "node tests/run-all.cjs",
     "test:signatures": "node tests/test-thinking-signatures.cjs",
     "test:multiturn": "node tests/test-multiturn-thinking-tools.cjs",
@@ -66,7 +69,7 @@
     "better-sqlite3": "^13.0.3",
     "cors": "^2.8.5",
     "express": "^5.3.0",
-    "undici": "^8.12.4"
+    "undici": "^8.14.1"
   },
   "devDependencies": {
     "@tailwindcss/forms": "^0.5.7",

@@ -18,6 +18,7 @@ import { logger } from '../utils/logger.js';
 import { isNetworkError, throttledFetch } from '../utils/helpers.js';
 import { onboardUser, getDefaultTierId } from './onboarding.js';
 import { parseTierId } from '../cloudcode/model-api.js';
+import { hasLastingInvalidMark } from './rate-limits.js';
 
 // Track accounts currently fetching subscription to avoid duplicate calls
 const subscriptionFetchInProgress = new Set();
@@ -79,8 +80,11 @@ export async function getTokenForAccount(account, tokenCache, onInvalid, onSave)
         try {
             const tokens = await refreshAccessToken(account.refreshToken);
             token = tokens.accessToken;
-            // Clear invalid flag on success
-            if (account.isInvalid) {
+            // Clear invalid flag on success, but not a ToS ban or a pending
+            // verification: those accounts still get tokens, and Google keeps
+            // refusing their requests. Checked after the await, so a mark set
+            // while the refresh ran is kept too.
+            if (account.isInvalid && !hasLastingInvalidMark(account)) {
                 account.isInvalid = false;
                 account.invalidReason = null;
                 if (onSave) await onSave();

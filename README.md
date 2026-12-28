@@ -8,22 +8,7 @@ A proxy server that exposes an **Anthropic-compatible API** backed by **Antigrav
 
 ![Antigravity Claude Proxy Banner](images/banner.png)
 
-> **⚠️ WARNING:** Google has been issuing ToS violation bans on accounts connected to this proxy. Use at your own risk.
-
-<details>
-<summary><strong>⚠️ Terms of Service Warning — Read Before Installing</strong></summary>
-
-> [!CAUTION]
-> Using this proxy may violate Google's Terms of Service. A small number of users have reported their Google accounts being **banned** or **shadow-banned** (restricted access without explicit notification).
->
-> **By using this proxy, you acknowledge:**
-> - This is an unofficial tool not endorsed by Google
-> - Your account may be suspended or permanently banned
-> - You assume all risks associated with using this proxy
->
-> **Recommendation:** Do not use your main account. Use a burner account instead, and optionally add it to your main account's family plan if needed.
-
-</details>
+> **Note:** We recommend using a secondary or throwaway Google account with this proxy. Don't use your main account, since accounts used this way may get banned. See [Google's Terms of Service](https://policies.google.com/terms).
 
 ---
 
@@ -312,10 +297,27 @@ Without this, the WebUI's Claude CLI tab won't be able to read or write your Cla
 
 ---
 
+## agy Backend (Optional)
+
+Instead of Cloud Code and the account pool, the proxy can answer through Google's Antigravity CLI with a single account. It is off by default.
+
+```bash
+acc backend agy
+```
+
+```bash
+acc agy login
+```
+
+In the dashboard, use the **Cloud Code / agy** switch in the top bar and sign in on the **Accounts** page. Switch back with `acc backend cloudcode`. The pages then show the agy account, its quota and its models, and **Settings > Claude CLI** offers an agy preset. Read [agy Backend](docs/agy-backend.md) first: it adds to the risk of a ban and has limits of its own.
+
+---
+
 ## Documentation
 
 - [Available Models](docs/models.md)
 - [Multi-Account Load Balancing](docs/load-balancing.md)
+- [agy Backend (Antigravity CLI)](docs/agy-backend.md)
 - [Web Management Console](docs/web-console.md)
 - [Advanced Configuration](docs/configuration.md)
 - [macOS Menu Bar App](docs/menubar-app.md)

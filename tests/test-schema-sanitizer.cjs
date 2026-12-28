@@ -16,7 +16,7 @@ async function runTests() {
     console.log('╚══════════════════════════════════════════════════════════════╝\n');
 
     // Dynamic import for ESM module
-    const { sanitizeSchema, cleanSchema } = await import('../src/format/schema-sanitizer.js');
+    const { sanitizeSchema, cleanSchema, assertToolSchemaDepth, MAX_TOOL_SCHEMA_DEPTH } = await import('../src/format/schema-sanitizer.js');
 
     let passed = 0;
     let failed = 0;
@@ -356,6 +356,54 @@ async function runTests() {
             required: ['operation']
         };
         assertGoogleSchemaValid(cleanSchema(sanitizeSchema(schema)));
+    });
+
+    // Nested enums get their "Allowed" hint once, not once per parent level
+    test('Nested enum hint is added only once', () => {
+        const schema = {
+            type: 'object',
+            properties: {
+                a: { type: 'object', properties: { b: { type: 'object', properties: {
+                    mode: { type: 'string', enum: ['fast', 'slow'] }
+                } } } }
+            }
+        };
+        const result = cleanSchema(sanitizeSchema(schema));
+        const mode = result.properties.a.properties.b.properties.mode;
+        assertEqual(mode.description, 'Allowed: fast, slow', 'Hint should appear exactly once');
+    });
+
+    // Deep schemas must be cleaned in linear time and size
+    test('Deep enum schema output stays proportional to input', () => {
+        const pad = 'A'.repeat(1000);
+        let node = { type: 'string', enum: [pad, 'b'] };
+        for (let i = 0; i < 300; i++) {
+            node = { type: 'object', enum: [pad, 'b'], properties: { child: node } };
+        }
+        const inBytes = JSON.stringify(node).length;
+        const started = Date.now();
+        const outBytes = JSON.stringify(cleanSchema(sanitizeSchema(node))).length;
+        const elapsed = Date.now() - started;
+        if (outBytes > inBytes * 3) throw new Error(`Output grew ${(outBytes / inBytes).toFixed(1)}x`);
+        if (elapsed > 2000) throw new Error(`Cleaning took ${elapsed}ms`);
+    });
+
+    // Over-deep tool definitions are rejected before any work is done
+    test('Tool schemas nested too deeply are rejected', () => {
+        let node = { type: 'string' };
+        for (let i = 0; i < MAX_TOOL_SCHEMA_DEPTH; i++) {
+            node = { type: 'object', properties: { child: node } };
+        }
+        let threw = false;
+        try {
+            assertToolSchemaDepth([{ name: 'deep', input_schema: node }]);
+        } catch (e) {
+            threw = e.message.startsWith('invalid_request_error');
+        }
+        if (!threw) throw new Error('Expected invalid_request_error for a too-deep schema');
+        // Normal schemas pass
+        assertToolSchemaDepth([{ name: 'ok', input_schema: { type: 'object', properties: { x: { type: 'array', items: { type: 'string' } } } } }]);
+        assertToolSchemaDepth(undefined);
     });
 
     // Summary

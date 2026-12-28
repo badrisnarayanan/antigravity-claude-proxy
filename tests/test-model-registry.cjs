@@ -16,12 +16,12 @@ const CODENAME = 'fixture-codename-model';
 const FIXTURE = {
     models: {
         'gemini-3.8-flash-tiered': {
-            supportsThinking: true, thinkingBudget: -1, maxOutputTokens: 65536,
+            supportsThinking: true, thinkingBudget: -1, maxTokens: 1048576, maxOutputTokens: 65536,
             apiProvider: 'API_PROVIDER_GOOGLE_GEMINI', modelProvider: 'MODEL_PROVIDER_GOOGLE',
             quotaInfo: { remainingFraction: 0.9, resetTime: '2026-01-01T00:00:00Z' }
         },
         'claude-sonnet-5-5-low': {
-            displayName: 'Claude Sonnet 5.5 (Low)', supportsThinking: true, maxOutputTokens: 128000,
+            displayName: 'Claude Sonnet 5.5 (Low)', supportsThinking: true, maxTokens: 1000000, maxOutputTokens: 128000,
             apiProvider: 'API_PROVIDER_ANTHROPIC_VERTEX', modelProvider: 'MODEL_PROVIDER_ANTHROPIC'
         },
         'gemini-2.5-pro': {
@@ -99,7 +99,7 @@ async function runTests() {
 
     const { getModelFamily, isThinkingModel, GEMINI_MAX_OUTPUT_TOKENS } = await import('../src/constants.js');
     const { clearModelRegistry, getRegisteredModel } = await import('../src/cloudcode/model-registry.js');
-    const { listModels, isValidModel, getModelQuotas } = await import('../src/cloudcode/model-api.js');
+    const { listModels, retrieveModel, compareModelIds, isValidModel, getModelQuotas } = await import('../src/cloudcode/model-api.js');
     const { buildCloudCodeRequest, buildHeaders } = await import('../src/cloudcode/request-builder.js');
     const { convertAnthropicToGoogle } = await import('../src/format/request-converter.js');
     const { streamSSEResponse } = await import('../src/cloudcode/sse-streamer.js');
@@ -161,6 +161,57 @@ async function runTests() {
         const byId = Object.fromEntries(listing.data.map(m => [m.id, m.description]));
         assertEqual(byId[CODENAME], 'Fixture Codename Model');
         assertEqual(byId['gemini-3.8-flash-tiered'], 'gemini-3.8-flash-tiered');
+    });
+
+    // --- Sorting and token limits (#430) ---
+
+    await test('/v1/models is sorted by model line, then variant', () => {
+        assertEqual(listing.data.map(m => m.id), ['claude-sonnet-5-5-low', CODENAME, 'gemini-3.8-flash-tiered']);
+        assertEqual(listing.has_more, false);
+        assertEqual(listing.first_id, 'claude-sonnet-5-5-low');
+        assertEqual(listing.last_id, 'gemini-3.8-flash-tiered');
+    });
+
+    await test('compareModelIds orders versions naturally and variants by tier', () => {
+        // Ids as Cloud Code reported them for a free-tier account (Dec 2026), shuffled
+        const ids = ['gemini-4-hydrogen-sonar', 'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh',
+            'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-xhigh', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen-high',
+            'gemini-3.8-flash-tiered', 'gemini-4-hydrogen-low', 'claude-opus-5-5', 'gemini-10-flash'];
+        assertEqual([...ids].sort(compareModelIds), [
+            'claude-opus-5-5',
+            'gemini-3.5-flash-lite',
+            'gemini-3.8-flash-tiered',
+            'gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',
+            'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh', 'gemini-4-hydrogen-sonar',
+            'gemini-10-flash'
+        ]);
+    });
+
+    await test('Listing reports the token limits Cloud Code gives (Anthropic field names)', () => {
+        const byId = Object.fromEntries(listing.data.map(m => [m.id, m]));
+        assertEqual(byId['gemini-3.8-flash-tiered'].max_input_tokens, 1048576);
+        assertEqual(byId['gemini-3.8-flash-tiered'].max_tokens, 65536);
+        assertEqual(byId['claude-sonnet-5-5-low'].max_input_tokens, 1000000);
+        assertEqual(byId['claude-sonnet-5-5-low'].max_tokens, 128000);
+        assertEqual(byId['claude-sonnet-5-5-low'].type, 'model');
+        assertEqual(byId['claude-sonnet-5-5-low'].display_name, 'Claude Sonnet 5.5 (Low)');
+        if (Number.isNaN(Date.parse(byId['claude-sonnet-5-5-low'].created_at))) throw new Error('created_at should be a date');
+    });
+
+    await test('A limit Cloud Code does not report is left out, not guessed', () => {
+        const entry = listing.data.find(m => m.id === CODENAME);
+        assertEqual('max_input_tokens' in entry, false);
+        assertEqual(entry.max_tokens, 65536);
+    });
+
+    await test('retrieveModel returns one model with its limits, null when not offered', async () => {
+        const model = await retrieveModel('fake-token', 'gemini-3.8-flash-tiered');
+        assertEqual(model.id, 'gemini-3.8-flash-tiered');
+        assertEqual(model.max_input_tokens, 1048576);
+        assertEqual((await retrieveModel('fake-token', 'gemini-2.5-pro')).id, 'gemini-2.5-pro', 'hidden-but-supported ids are found');
+        assertEqual(await retrieveModel('fake-token', 'gemini-4-argon'), null);
+        assertEqual(await retrieveModel('fake-token', 'tab_flash_lite_preview'), null);
+        assertEqual(await retrieveModel('fake-token', 'gpt-oss-120b-medium'), null);
     });
 
     // --- Family / thinking from metadata ---

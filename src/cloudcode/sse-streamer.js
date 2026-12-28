@@ -12,7 +12,8 @@ import { cacheSignature, cacheThinkingSignature, cacheTrailingTextSignature } fr
 import {
     mergeGroundingMetadata,
     resolveGroundingMetadataUrls,
-    buildWebSearchBlocks
+    buildWebSearchBlocks,
+    isFilteredResponse
 } from '../format/response-converter.js';
 import { logger } from '../utils/logger.js';
 
@@ -43,11 +44,12 @@ export async function* streamSSEResponse(response, originalModel, requestContext
 
     while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        // When the stream closes, the last line may have no newline after it.
+        // It is still a whole event, so parse it too (#440).
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
+        buffer = done ? '' : (lines.pop() || '');
 
         for (const line of lines) {
             if (!line.startsWith('data:')) continue;
@@ -275,10 +277,42 @@ export async function* streamSSEResponse(response, originalModel, requestContext
                     }
                 }
 
+                // A Google content filter stopped or blocked the reply (#441)
+                if (!stopReason && isFilteredResponse(firstCandidate.finishReason, innerResponse.promptFeedback)) {
+                    stopReason = 'refusal';
+                    logger.warn(`[CloudCode] Google stopped the reply with a content filter (${firstCandidate.finishReason || innerResponse.promptFeedback?.blockReason}), returning stop_reason refusal`);
+                }
+
             } catch (parseError) {
                 logger.warn('[CloudCode] SSE parse error:', parseError.message);
             }
         }
+
+        if (done) break;
+    }
+
+    // A filtered reply with no content is a refusal, not an empty reply:
+    // retrying the same request would be blocked again (#441).
+    if (!hasEmittedStart && stopReason === 'refusal') {
+        hasEmittedStart = true;
+        yield {
+            type: 'message_start',
+            message: {
+                id: messageId,
+                type: 'message',
+                role: 'assistant',
+                content: [],
+                model: originalModel,
+                stop_reason: null,
+                stop_sequence: null,
+                usage: {
+                    input_tokens: Math.max(0, inputTokens - cacheReadTokens),
+                    output_tokens: 0,
+                    cache_read_input_tokens: cacheReadTokens,
+                    cache_creation_input_tokens: 0
+                }
+            }
+        };
     }
 
     // Handle no content received - throw error to trigger retry in streaming-handler

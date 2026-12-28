@@ -5,13 +5,13 @@
             <h1 class="font-display text-[1.5rem] leading-tight font-bold text-white tracking-[-0.01em]" x-text="$store.global.t('accountManagement')">
                 Account Management
             </h1>
-            <p class="text-sm text-gray-500" x-text="$store.global.t('manageTokens')">
+            <p class="text-sm text-gray-500" x-text="$store.global.t($store.backend.name === 'agy' ? 'agyAccountSubtitle' : 'manageTokens')">
                 Manage Google Account tokens and authorization states
             </p>
         </div>
 
         <!-- Action Buttons -->
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2" x-show="$store.backend.name !== 'agy'">
             <!-- Search -->
             <div class="relative" x-show="$store.data.accounts.length > 0">
                 <input type="text"
@@ -76,6 +76,78 @@
         </div>
     </div>
 
+    <!-- agy backend: one Google account instead of the pool -->
+    <div x-cloak x-show="$store.backend.name === 'agy'" class="view-card space-y-4" data-testid="agy-account-card"
+        x-effect="if ($store.global.activeTab === 'accounts' && $store.backend.name === 'agy') $store.backend.showAgy()">
+        <div>
+            <h2 class="text-sm font-bold text-white mb-0.5" x-text="$store.global.t('agyAccountTitle')">agy account</h2>
+            <p class="text-xs text-gray-500" x-text="$store.global.t('agyAccountDesc')"></p>
+        </div>
+
+        <div class="flex items-center gap-2 text-xs text-gray-400" x-show="$store.backend.checking">
+            <span class="loading loading-spinner loading-xs"></span>
+            <span x-text="$store.global.t('agyChecking')"></span>
+        </div>
+
+        <template x-if="$store.backend.agy">
+            <div class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="text-xs space-y-1">
+                        <div class="flex items-center gap-2" data-testid="agy-sign-in">
+                            <span class="w-1.5 h-1.5 rounded-full"
+                                :class="$store.backend.agy.signedIn ? 'bg-neon-green' : 'bg-neon-yellow'"></span>
+                            <span class="text-gray-300"
+                                x-text="$store.global.t($store.backend.signInKey)"></span>
+                        </div>
+                        <div class="text-gray-500 font-mono" x-show="$store.backend.agy.installed"
+                            x-text="'agy ' + ($store.backend.agy.version || '') + ' · ' + $store.backend.agy.home"></div>
+                        <div class="text-neon-yellow break-words" x-show="$store.backend.agy.error" x-text="$store.backend.agy.error"></div>
+                    </div>
+                    <div class="flex gap-2">
+                        <button type="button" class="btn btn-xs btn-ghost text-gray-400" :disabled="$store.backend.checking"
+                            @click="$store.backend.checkAgy(true)" x-text="$store.global.t('agyCheckAgain')"></button>
+                        <button type="button" class="btn btn-xs bg-neon-purple border-none text-space-950" data-testid="agy-sign-in-button"
+                            x-show="$store.backend.agy.installed && !$store.backend.login.url" :disabled="$store.backend.login.busy"
+                            @click="$store.backend.startLogin()"
+                            x-text="$store.global.t($store.backend.agy.signedIn ? 'agySwitchAccount' : 'agySignIn')"></button>
+                        <button type="button" class="btn btn-xs btn-outline border-space-border text-gray-400"
+                            x-show="$store.backend.agy.signedIn" @click="$store.backend.logout()"
+                            x-text="$store.global.t('agySignOut')"></button>
+                    </div>
+                </div>
+
+                <div x-show="$store.backend.login.url" class="space-y-2 rounded-lg border border-space-border/50 bg-space-900/40 p-3">
+                    <p class="text-xs text-gray-400" x-text="$store.global.t('agyLoginSteps')"></p>
+                    <a class="btn btn-xs btn-outline border-neon-cyan/40 text-neon-cyan" target="_blank" rel="noopener noreferrer"
+                        data-testid="agy-login-link" :href="$store.backend.login.url" x-text="$store.global.t('agyOpenLink')"></a>
+                    <div class="flex gap-2">
+                        <input type="text" class="input input-sm flex-1 bg-space-800 border-space-border text-white font-mono text-xs"
+                            data-testid="agy-login-code" autocomplete="off"
+                            :placeholder="$store.global.t('agyCodePlaceholder')" :aria-label="$store.global.t('agyCodePlaceholder')"
+                            x-model="$store.backend.login.code" @keydown.enter="$store.backend.finishLogin()">
+                        <button type="button" class="btn btn-sm bg-neon-purple border-none text-space-950" data-testid="agy-login-submit"
+                            :disabled="$store.backend.login.busy || !$store.backend.login.code.trim()"
+                            @click="$store.backend.finishLogin()">
+                            <span x-show="$store.backend.login.busy" class="loading loading-spinner loading-xs"></span>
+                            <span x-text="$store.global.t('agyFinishSignIn')"></span>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-ghost text-gray-400"
+                            @click="$store.backend.cancelLogin()" x-text="$store.global.t('cancel')"></button>
+                    </div>
+                </div>
+            </div>
+        </template>
+    </div>
+
+    <p x-cloak x-show="$store.backend.name === 'agy'" class="text-xs text-gray-500">
+        <span x-text="$store.global.t('agyPoolHidden')"></span>
+        <button type="button" class="link text-neon-cyan" data-testid="agy-backend-settings"
+            @click="$store.global.activeTab = 'settings'; $store.global.settingsTab = 'server'"
+            x-text="$store.global.t('backendSettings')"></button>
+    </p>
+
+    <!-- The Cloud Code account pool -->
+    <div x-show="$store.backend.name !== 'agy'" class="contents">
     <!-- Table Card -->
     <div class="view-card !p-0">
         <table class="w-full">
@@ -230,7 +302,7 @@
                                 <button class="p-2 rounded hover:bg-white/10 text-gray-500 hover:text-white transition-colors"
                                     @click="refreshAccount(acc.email)"
                                     :disabled="refreshing"
-                                    :title="$store.global.t('refreshData')">
+                                    :title="acc.status === 'banned' ? $store.global.t('clearBanMark') : $store.global.t('refreshData')">
                                     <svg class="w-4 h-4 transition-transform"
                                          :class="{ 'animate-spin': refreshing }"
                                          fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -396,6 +468,7 @@
                 </div>
             </div>
         </div>
+    </div>
     </div>
 
     <!-- Delete Confirmation Modal -->

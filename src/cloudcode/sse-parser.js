@@ -25,6 +25,7 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
     let usageMetadata = {};
     let finishReason = 'STOP';
     let groundingMetadata = null;
+    let promptFeedback = null;
 
     const flushThinking = () => {
         if (accumulatedThinkingText) {
@@ -51,11 +52,12 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
 
     while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
 
-        buffer += decoder.decode(value, { stream: true });
+        // When the stream closes, the last line may have no newline after it.
+        // It is still a whole event, so parse it too (#440).
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
+        buffer = done ? '' : (lines.pop() || '');
 
         for (const line of lines) {
             if (!line.startsWith('data:')) continue;
@@ -68,6 +70,9 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
 
                 if (innerResponse.usageMetadata) {
                     usageMetadata = innerResponse.usageMetadata;
+                }
+                if (innerResponse.promptFeedback) {
+                    promptFeedback = innerResponse.promptFeedback;
                 }
 
                 const candidates = innerResponse.candidates || [];
@@ -109,6 +114,8 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
                 logger.debug('[CloudCode] SSE parse warning:', e.message, 'Raw:', jsonText.slice(0, 100));
             }
         }
+
+        if (done) break;
     }
 
     flushThinking();
@@ -127,6 +134,9 @@ export async function parseThinkingSSEResponse(response, originalModel, requestC
         candidates: [candidate],
         usageMetadata
     };
+    if (promptFeedback) {
+        accumulatedResponse.promptFeedback = promptFeedback;
+    }
 
     const partTypes = finalParts.map(p => p.thought ? 'thought' : (p.functionCall ? 'functionCall' : (p.inlineData ? 'inlineData' : 'text')));
     logger.debug('[CloudCode] Response received (SSE), part types:', partTypes);

@@ -28,6 +28,8 @@ function deepMerge(target, source) {
     return output;
 }
 
+const BACKEND_KEYS = ['backend', 'backendChangedAt'];
+
 // Default config
 const DEFAULT_CONFIG = {
     apiKey: '',
@@ -52,7 +54,24 @@ const DEFAULT_CONFIG = {
     maxCapacityRetries: 5,         // Max retries for capacity exhaustion
     switchAccountDelayMs: 5000,    // Delay before switching accounts on rate limit
     capacityBackoffTiersMs: [5000, 10000, 20000, 30000, 60000], // Progressive backoff tiers for capacity exhaustion
+    // System instruction cloak mode sent to Cloud Code:
+    //   'strip'   (default) - Antigravity identity sentence only (omits [ignore]...[/ignore] which triggers bare 429)
+    //   'neutral'           - neutral assistant prompt only
+    //   'none'              - omit systemInstruction entirely
+    //   'legacy'            - historical identity + [ignore]...[/ignore] wrapper (opt-in for A/B testing)
+    cloakMode: 'strip',
     modelMapping: {},
+    // Which backend answers /v1 requests: 'cloudcode' (account pool) or 'agy'
+    // (Google's Antigravity CLI with one account). See docs/agy-backend.md.
+    backend: 'cloudcode',
+    agy: {
+        model: 'gemini-4-hydrogen', // agy model every Claude model name goes to
+        effort: 'medium',           // Thinking level when a request names none
+        binary: '',                 // Path of agy; empty = find it
+        maxProcesses: 4,            // agy processes kept at once
+        responseTimeoutSeconds: 300, // Longest silence from agy before a request fails
+        webSearch: true             // Answer Claude Code's WebSearch with agy's own search
+    },
     // How often the proxy reloads each account's model list (ms), so models
     // only some tiers offer go to accounts that have them. 0 = only at startup.
     modelCatalogRefreshMs: 1800000, // 30 minutes
@@ -116,10 +135,12 @@ function loadConfig() {
         // Env vars take precedence for initial defaults, but file overrides them if present?
         // Usually Env > File > Default.
 
-        if (fs.existsSync(CONFIG_FILE)) {
-            const fileContent = fs.readFileSync(CONFIG_FILE, 'utf8');
-            const userConfig = JSON.parse(fileContent);
-            config = deepMerge(DEFAULT_CONFIG, userConfig);
+        const ownConfig = fs.existsSync(CONFIG_FILE) ? JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) : null;
+        // `acc backend` can create the file with the backend choice alone;
+        // that does not replace a config.json in the current folder.
+        const backendOnly = ownConfig && Object.keys(ownConfig).every(key => BACKEND_KEYS.includes(key));
+        if (ownConfig && !backendOnly) {
+            config = deepMerge(DEFAULT_CONFIG, ownConfig);
         } else {
              // Try looking in current dir for config.json as fallback
              const localConfigPath = path.resolve('config.json');
@@ -128,6 +149,7 @@ function loadConfig() {
                  const userConfig = JSON.parse(fileContent);
                  config = deepMerge(DEFAULT_CONFIG, userConfig);
              }
+             config = deepMerge(config, ownConfig || {});
         }
 
         // Environment overrides
@@ -158,8 +180,48 @@ export function getPublicConfig() {
     return publicConfig;
 }
 
+function readConfigFile(file) {
+    try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (error) {
+        if (error.code !== 'ENOENT') logger.warn(`[Config] Could not read ${file}: ${error.message}`);
+        return error.code === 'ENOENT' ? {} : null;
+    }
+}
+
+/** The backend choice as saved on disk, or null when the file cannot be read. */
+export function readBackendSetting() {
+    const saved = readConfigFile(fs.existsSync(CONFIG_FILE) ? CONFIG_FILE : path.resolve('config.json'));
+    if (!saved) return null;
+    return { backend: saved.backend || DEFAULT_CONFIG.backend, backendChangedAt: saved.backendChangedAt || 0 };
+}
+
+/**
+ * Save the backend choice, leaving the rest of the file as it is. Used by the
+ * web UI and by `acc backend`, which runs beside the server.
+ * @param {'cloudcode'|'agy'} backend
+ * @returns {boolean}
+ */
+export function writeBackendSetting(backend) {
+    // Never copy a config.json that happens to be in the current folder.
+    const saved = readConfigFile(CONFIG_FILE);
+    if (!saved) return false;
+    const change = { backend, backendChangedAt: Date.now() };
+    try {
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify({ ...saved, ...change }, null, 2), 'utf8');
+    } catch (error) {
+        logger.error('[Config] Failed to save config:', error);
+        return false;
+    }
+    Object.assign(config, change);
+    return true;
+}
+
 export function saveConfig(updates) {
     try {
+        // `acc backend` may have changed the file since it was loaded.
+        Object.assign(config, readBackendSetting());
+
         // Apply updates (deep merge to preserve nested configs)
         config = deepMerge(config, updates);
 
@@ -172,4 +234,4 @@ export function saveConfig(updates) {
     }
 }
 
-export { config };
+export { config, CONFIG_FILE };

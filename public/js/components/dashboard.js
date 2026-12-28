@@ -32,6 +32,12 @@ window.Components.dashboard = () => ({
     _debouncedUpdateTrendChart: null,
 
     init() {
+        // Another backend suggests other Claude Code settings.
+        window.addEventListener('backend-changed', () => {
+            this.claudeConfigStatus.checked = false;
+            this.checkClaudeConfigStatus();
+        });
+
         // Create debounced version of updateTrendChart (300ms delay for stability)
         this._debouncedUpdateTrendChart = window.utils.debounce(() => {
             window.DashboardCharts.updateTrendChart(this);

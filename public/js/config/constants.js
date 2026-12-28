@@ -12,7 +12,7 @@ window.AppConstants.INTERVALS = {
     DASHBOARD_REFRESH: 300000,
 
     // Usage limits panel refresh (the server caches each account for 60 s)
-    QUOTA_WINDOWS_REFRESH: 60000,
+    QUOTA_WINDOWS_REFRESH: 300000,
 
     // OAuth message handler timeout (5 minutes)
     OAUTH_MESSAGE_TIMEOUT: 300000,

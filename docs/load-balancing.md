@@ -30,7 +30,7 @@ antigravity-claude-proxy start --strategy=round-robin  # Load-balanced
 - **Quota Protection**: Set minimum quota levels globally, per-account, or per-model to switch accounts before quota runs out
 - **Emergency Fallback**: When all accounts appear exhausted, bypasses checks with throttle delays (250-500ms)
 - **Automatic Cooldown**: Rate-limited accounts recover automatically after reset time expires
-- **Invalid Account Detection**: Accounts needing re-authentication are marked and skipped
+- **Invalid Account Detection**: Accounts needing re-authentication are marked and skipped. Banned accounts and accounts waiting for Google verification stay skipped after a restart (see [Troubleshooting](troubleshooting.md#account-shows-as-banned))
 - **Prompt Caching Support**: Session IDs derived from conversation enable cache hits across turns
 
 ## Monitoring
@@ -53,6 +53,9 @@ antigravity-claude-proxy accounts list
 
 # Verify account health
 antigravity-claude-proxy accounts verify
+
+# Clear a saved ban mark after Google lifts a ban (proxy stopped)
+antigravity-claude-proxy accounts unban <email>
 
 # Interactive CLI menu
 antigravity-claude-proxy accounts

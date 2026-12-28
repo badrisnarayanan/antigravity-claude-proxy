@@ -13,9 +13,11 @@
  */
 
 import { getSubscriptionTier, getModelQuotas } from '../cloudcode/model-api.js';
+import { isBanError } from '../cloudcode/rate-limit-state.js';
 import { logger } from '../utils/logger.js';
+import { BANNED_REASON } from './rate-limits.js';
 
-export const BANNED_REASON = 'Account banned — Gemini disabled for Terms of Service violation';
+export { BANNED_REASON };
 
 /**
  * Fetch an account's subscription tier and per-model quota from Google and
@@ -53,8 +55,10 @@ export async function refreshAccountQuota(accountManager, account, deps = {}) {
 
         return { status: 'ok', quotas };
     } catch (error) {
-        // Detect ToS ban from quota/subscription fetch and mark account invalid
-        if (error.message?.startsWith('ACCOUNT_BANNED:')) {
+        // Google refused the tier/model-list/quota call with its ToS ban
+        // message: mark the account banned. A normal answer never clears a
+        // saved mark (banned accounts aren't refreshed at all).
+        if (isBanError(error)) {
             accountManager.markInvalid(account.email, BANNED_REASON);
             return { status: 'banned', error: BANNED_REASON };
         }
@@ -71,6 +75,7 @@ export class ModelCatalogRefresher {
     #staggerMs;
     #initialDelayMs;
     #deps;
+    #isActive;
     #timer = null;
     #startTimer = null;
     #running = null;
@@ -82,6 +87,7 @@ export class ModelCatalogRefresher {
      * @param {number} [options.staggerMs] - Pause between two accounts, so Google isn't hit all at once
      * @param {number} [options.initialDelayMs] - Delay before the first pass after start()
      * @param {Object} [options.deps] - Overridable fetchers (tests)
+     * @param {() => boolean} [options.isActive] - False while the pool is not in use
      */
     constructor(accountManager, options = {}) {
         this.#accountManager = accountManager;
@@ -89,6 +95,7 @@ export class ModelCatalogRefresher {
         this.#staggerMs = options.staggerMs ?? 2000;
         this.#initialDelayMs = options.initialDelayMs ?? 3000;
         this.#deps = options.deps || {};
+        this.#isActive = options.isActive || (() => true);
     }
 
     /**
@@ -121,7 +128,7 @@ export class ModelCatalogRefresher {
                 const accounts = this.#accountManager.getAllAccounts();
                 let first = true;
                 for (const account of accounts) {
-                    if (!account || account.enabled === false || account.isInvalid
+                    if (!this.#isActive() || !account || account.enabled === false || account.isInvalid
                         || !ModelCatalogRefresher.isStale(account, maxAgeMs)) {
                         result.skipped++;
                         continue;

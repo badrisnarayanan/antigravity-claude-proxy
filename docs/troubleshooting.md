@@ -7,7 +7,9 @@
 - [401 Authentication Errors](#401-authentication-errors)
 - [Rate Limiting (429)](#rate-limiting-429)
 - [Account Shows as "Invalid"](#account-shows-as-invalid)
+- [Account Shows as "Banned"](#account-shows-as-banned)
 - [403 Permission Denied / VALIDATION_REQUIRED](#403-permission-denied--validation_required)
+- [agy backend errors](agy-backend.md#troubleshooting)
 
 ---
 
@@ -107,6 +109,20 @@ antigravity-claude-proxy accounts
 # Choose "Re-authenticate" for the invalid account
 ```
 
+## Account Shows as "Banned"
+
+Google has disabled Gemini on that account for a Terms of Service violation. The proxy skips the account and uses your other accounts. The mark is saved, so the account stays skipped after a restart.
+
+**If Google lifts the ban** (for example after an appeal with the **APPEAL** button), clear the mark so the proxy uses the account again:
+
+- **WebUI:** click the **↻ Refresh** button on the account.
+- **CLI:** stop the proxy, then run `antigravity-claude-proxy accounts unban <email>` (or `accounts unban` to pick from a list).
+- Signing the account in again (WebUI **Add Account**, or `antigravity-claude-proxy accounts add`) also clears it.
+
+If the account is in fact still banned, the proxy gets the ban error on its next request, marks it again and moves on to another account.
+
+`accounts list` and `accounts verify` show which accounts are marked banned. A banned account still signs in, so `verify` can't tell whether a ban was lifted.
+
 ## 403 Permission Denied / VALIDATION_REQUIRED
 
 If you see:
@@ -144,4 +160,4 @@ antigravity-claude-proxy accounts
 All accounts are invalid: Account requires verification. Visit the WebUI to fix them.
 ```
 
-> **Note:** Verification errors persist across server restarts until resolved. Auth errors (token revoked/expired) are reset on restart and require OAuth re-authentication via the FIX button.
+> **Note:** Verification errors and Terms of Service bans persist across server restarts until resolved. Auth errors (token revoked/expired) are reset on restart and require OAuth re-authentication via the FIX button.

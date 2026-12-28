@@ -22,7 +22,11 @@ import { readServerPresets, saveServerPreset, updateServerPreset, deleteServerPr
 import { logger } from '../utils/logger.js';
 import { getAuthorizationUrl, completeOAuthFlow, startCallbackServer } from '../auth/oauth.js';
 import { loadAccounts, saveAccounts } from '../account-manager/storage.js';
+import { isBanned } from '../account-manager/rate-limits.js';
 import { getPackageVersion } from '../utils/helpers.js';
+import { mountBackendRoutes } from './backend-routes.js';
+import { getBackend } from '../backend.js';
+import { agyClaudePreset } from '../agy/presets.js';
 
 // Get package version
 const packageVersion = getPackageVersion();
@@ -292,11 +296,14 @@ export function mountWebUI(app, dirname, accountManager) {
             accountManager.clearTokenCache(email);
             accountManager.clearProjectCache(email);
 
-            // For verification errors (403 VALIDATION_REQUIRED), clear isInvalid on refresh.
-            // The user has completed verification on Google's site and clicks Refresh to re-enable.
+            // Refresh clears marks that only the user can lift:
+            // - verification (403 VALIDATION_REQUIRED): the user completed it on Google's site
+            // - Terms of Service ban: Google lifted the ban (e.g. after an appeal).
+            //   If it didn't, the next request gets the ban error again and the
+            //   proxy marks the account and moves on, as before.
             // Auth errors (no verifyUrl) still require OAuth re-auth via FIX button.
             const account = accountManager.getAllAccounts().find(a => a.email === email);
-            if (account && account.isInvalid && account.verifyUrl) {
+            if (account && account.isInvalid && (account.verifyUrl || isBanned(account))) {
                 accountManager.clearInvalid(email);
             }
 
@@ -553,6 +560,8 @@ export function mountWebUI(app, dirname, accountManager) {
         }
     });
 
+    mountBackendRoutes(app);
+
     /**
      * GET /api/config - Get server configuration
      */
@@ -654,7 +663,7 @@ export function mountWebUI(app, dirname, accountManager) {
             }
 
             // If current password exists, verify old password
-            if (config.webuiPassword && config.webuiPassword !== oldPassword) {
+            if (config.webuiPassword && !safeEqual(String(oldPassword ?? ''), config.webuiPassword)) {
                 return res.status(403).json({
                     status: 'error',
                     error: 'Invalid current password'
@@ -840,8 +849,10 @@ export function mountWebUI(app, dirname, accountManager) {
             const claudeConfig = await readClaudeConfig();
 
             if (mode === 'proxy') {
-                // Switch to proxy mode - use first default preset config (e.g., "Claude Thinking")
-                claudeConfig.env = { ...DEFAULT_PRESETS[0].config };
+                // Switch to proxy mode - use first default preset config (e.g., "Claude Thinking"),
+                // or the agy preset while that backend answers
+                const preset = getBackend() === 'agy' ? await agyClaudePreset() : DEFAULT_PRESETS[0];
+                claudeConfig.env = { ...preset.config };
             } else {
                 // Switch to paid mode - remove env entirely
                 delete claudeConfig.env;
@@ -870,7 +881,12 @@ export function mountWebUI(app, dirname, accountManager) {
      */
     app.get('/api/claude/presets', async (req, res) => {
         try {
-            const presets = await readPresets();
+            let presets = await readPresets();
+            // First in agy mode, so the dashboard suggests it. It is not saved.
+            if (getBackend() === 'agy') {
+                const agy = await agyClaudePreset();
+                if (!presets.some(preset => preset.name === agy.name)) presets = [agy, ...presets];
+            }
             res.json({ status: 'ok', presets });
         } catch (error) {
             res.status(500).json({ status: 'error', error: error.message });

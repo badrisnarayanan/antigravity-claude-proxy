@@ -30,6 +30,7 @@ The proxy supports the following environment variables:
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_THINK` | Maximum LRU entries kept in the thinking-family signature cache | `10000` |
 | `ANTIGRAVITY_SIGNATURE_CACHE_MAX_TEXT` | Maximum LRU entries kept for Gemini signatures that arrive on a reply's final text part | `10000` |
 | `ANTIGRAVITY_DISABLE_THINKING_RECOVERY` | Set to `1` to skip synthetic tool-loop recovery message injection on Gemini models | `0` |
+| `ANTIGRAVITY_CLOAK_MODE` | System instruction sent to Google: `strip` (Antigravity identity line only), `neutral` (a plain assistant line), `none` (no system instruction) or `legacy` (the old `[ignore]` wrapper, which Google has answered with a bare 429 since 2026-11-30). Unknown values fall back to `strip`. Also settable as `cloakMode` in config.json | `strip` |
 
 ### Setting Environment Variables
 
@@ -97,6 +98,7 @@ The proxy supports `http_proxy`, `HTTP_PROXY`, `https_proxy`, and `HTTPS_PROXY` 
 - **Load Balancing**: Adjust `defaultCooldownMs` and `maxWaitBeforeErrorMs`.
 - **Per-Account Models**: Accounts on different tiers offer different models. Shortly after startup, and then every `modelCatalogRefreshMs` (default 1800000, 30 minutes; `0` = startup only), the proxy loads each account's model list, one account at a time. A model is accepted if any account offers it, and requests for it only go to accounts that have it. If a list can't be loaded, that account is treated as able to serve any model, as before.
 - **Slow First Replies**: A streamed request holds its headers for `streamHeaderGraceMs` (default 10000) waiting for the first upstream event, so an immediate upstream error keeps its HTTP status. After that the proxy sends the headers and an SSE `ping` every `streamPingIntervalMs` (default 15000) until the first event, so clients with a first-byte timeout (Claude Code: `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS`) do not abort and resend.
+- **Backend**: `backend` is `cloudcode` (default) or `agy`; the `agy` object sets the model, thinking level, binary path, process limit and response timeout. See [agy Backend](agy-backend.md).
 - **Persistence**: Enable `persistTokenCache` to save OAuth sessions across restarts.
 - **Max Accounts**: Set `maxAccounts` (1-100) to limit the number of Google accounts. Default: 10.
 - **Quota Threshold**: Set `globalQuotaThreshold` (0-0.99) to switch accounts before quota drops below a minimum level. Supports per-account and per-model overrides.

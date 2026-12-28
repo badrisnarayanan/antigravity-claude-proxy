@@ -10,6 +10,7 @@ import { dirname } from 'path';
 import { ACCOUNT_CONFIG_PATH } from '../constants.js';
 import { getAuthStatus } from '../auth/database.js';
 import { logger } from '../utils/logger.js';
+import { hasLastingInvalidMark } from './rate-limits.js';
 
 let writeLock = null;
 
@@ -26,23 +27,29 @@ export async function loadAccounts(configPath = ACCOUNT_CONFIG_PATH) {
         const configData = await readFile(configPath, 'utf-8');
         const config = JSON.parse(configData);
 
-        const accounts = (config.accounts || []).map(acc => ({
-            ...acc,
-            lastUsed: acc.lastUsed || null,
-            enabled: acc.enabled !== false, // Default to true if not specified
-            // Reset invalid flag on startup - give accounts a fresh chance
-            // EXCEPT accounts with a verifyUrl — those need user intervention
-            isInvalid: acc.verifyUrl ? (acc.isInvalid || false) : false,
-            invalidReason: acc.verifyUrl ? (acc.invalidReason || null) : null,
-            verifyUrl: acc.verifyUrl || null,
-            modelRateLimits: acc.modelRateLimits || {},
-            // New fields for subscription and quota tracking
-            subscription: acc.subscription || { tier: 'unknown', projectId: null, detectedAt: null },
-            quota: acc.quota || { models: {}, lastChecked: null },
-            // Quota threshold settings (per-account and per-model overrides)
-            quotaThreshold: acc.quotaThreshold,  // undefined means use global
-            modelQuotaThresholds: acc.modelQuotaThresholds || {}
-        }));
+        const accounts = (config.accounts || []).map(acc => {
+            // Reset the invalid flag on startup to give accounts a fresh chance,
+            // EXCEPT marks that need the user: a Google verification page
+            // (verifyUrl) or a Terms of Service ban. A banned account still
+            // refreshes its token fine, so without this a restart sends
+            // requests to it again.
+            const keep = hasLastingInvalidMark(acc);
+            return {
+                ...acc,
+                lastUsed: acc.lastUsed || null,
+                enabled: acc.enabled !== false, // Default to true if not specified
+                isInvalid: keep,
+                invalidReason: keep ? (acc.invalidReason || null) : null,
+                verifyUrl: acc.verifyUrl || null,
+                modelRateLimits: acc.modelRateLimits || {},
+                // New fields for subscription and quota tracking
+                subscription: acc.subscription || { tier: 'unknown', projectId: null, detectedAt: null },
+                quota: acc.quota || { models: {}, lastChecked: null },
+                // Quota threshold settings (per-account and per-model overrides)
+                quotaThreshold: acc.quotaThreshold,  // undefined means use global
+                modelQuotaThresholds: acc.modelQuotaThresholds || {}
+            };
+        });
 
         const settings = config.settings || {};
         let activeIndex = config.activeIndex || 0;

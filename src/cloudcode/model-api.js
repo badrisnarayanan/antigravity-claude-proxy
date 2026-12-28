@@ -16,6 +16,8 @@ import {
 import { logger } from '../utils/logger.js';
 import { throttledFetch } from '../utils/helpers.js';
 import { recordModels } from './model-registry.js';
+import { fetchQuotaSummary, mapQuotaSummary } from './quota-summary.js';
+import { isAccountBanned, isBanError } from './rate-limit-state.js';
 
 // Model validation cache
 const modelCache = {
@@ -62,19 +64,79 @@ function isDisabledPlaceholder(modelId) {
     return modelId.endsWith('-disabled');
 }
 
-/**
- * List available models in Anthropic API format
- * Fetches models dynamically from the Cloud Code API
- *
- * @param {string} token - OAuth access token
- * @returns {Promise<{object: string, data: Array<{id: string, object: string, created: number, owned_by: string, description: string}>}>} List of available models
- */
-export async function listModels(token) {
-    const data = await fetchAvailableModels(token);
-    if (!data || !data.models) {
-        return { object: 'list', data: [] };
-    }
+// Variant order inside one model line (#430): effort tiers first, then the
+// tiered routing aliases, then the special variants. Unknown suffixes go last.
+const VARIANT_ORDER = ['', 'low', 'medium', 'high', 'xhigh', 'tiered', 'tiered-low', 'tiered-medium',
+    'tiered-high', 'tiered-xhigh', 'sonar', 'lite'];
+const VARIANT_RE = /-(tiered(?:-(?:low|medium|high|xhigh))?|low|medium|high|xhigh|sonar|lite)$/;
 
+/**
+ * Split a model id into its model line and variant, e.g.
+ * 'gemini-4-hydrogen-tiered-high' -> { base: 'gemini-4-hydrogen', variant: 'tiered-high' }.
+ * @param {string} modelId
+ * @returns {{base: string, variant: string}}
+ */
+function splitVariant(modelId) {
+    const match = modelId.match(VARIANT_RE);
+    if (!match) return { base: modelId, variant: '' };
+    return { base: modelId.slice(0, match.index), variant: match[1] };
+}
+
+/**
+ * Compare two model ids for the /v1/models listing: by model line (natural
+ * order, so 3.5 sorts before 3.8 and 4), then by variant, then by id.
+ * @param {string} a
+ * @param {string} b
+ * @returns {number}
+ */
+export function compareModelIds(a, b) {
+    const left = splitVariant(a);
+    const right = splitVariant(b);
+    const byBase = left.base.localeCompare(right.base, 'en', { numeric: true });
+    if (byBase !== 0) return byBase;
+    const rank = (variant) => {
+        const index = VARIANT_ORDER.indexOf(variant);
+        return index === -1 ? VARIANT_ORDER.length : index;
+    };
+    return (rank(left.variant) - rank(right.variant)) || a.localeCompare(b, 'en', { numeric: true });
+}
+
+/**
+ * Build one /v1/models entry. Keeps the fields the proxy always returned and
+ * adds the Anthropic Models API fields (#430): max_input_tokens (context
+ * window) and max_tokens (output cap) come straight from what Cloud Code
+ * reports for the model (maxTokens / maxOutputTokens); a limit Cloud Code
+ * doesn't report is left out rather than guessed.
+ * @param {string} modelId
+ * @param {Object} modelData - the model's entry in fetchAvailableModels
+ * @param {number} createdSeconds
+ * @returns {Object}
+ */
+function toModelEntry(modelId, modelData, createdSeconds) {
+    const displayName = modelData?.displayName || modelId;
+    const entry = {
+        id: modelId,
+        object: 'model',
+        type: 'model',
+        created: createdSeconds,
+        created_at: new Date(createdSeconds * 1000).toISOString(),
+        owned_by: 'anthropic',
+        display_name: displayName,
+        description: displayName
+    };
+    const isLimit = (value) => Number.isInteger(value) && value > 0;
+    if (isLimit(modelData?.maxTokens)) entry.max_input_tokens = modelData.maxTokens;
+    if (isLimit(modelData?.maxOutputTokens)) entry.max_tokens = modelData.maxOutputTokens;
+    return entry;
+}
+
+/**
+ * The supported model entries of a fetchAvailableModels response; also
+ * records their metadata and warms the model validation cache.
+ * @param {Object} data
+ * @returns {Array<[string, Object]>}
+ */
+function readSupportedEntries(data) {
     recordModels(data);
     const supportedEntries = Object.entries(data.models).filter(([modelId]) => isSupportedModel(modelId));
 
@@ -84,21 +146,54 @@ export async function listModels(token) {
     // listing below.
     modelCache.validModels = new Set(supportedEntries.map(([modelId]) => modelId));
     modelCache.lastFetched = Date.now();
+    return supportedEntries;
+}
 
-    const modelList = supportedEntries
+/**
+ * List available models in Anthropic API format
+ * Fetches models dynamically from the Cloud Code API
+ *
+ * @param {string} token - OAuth access token
+ * @returns {Promise<{object: string, data: Array<Object>, has_more: boolean, first_id: string|null, last_id: string|null}>} List of available models, sorted
+ */
+export async function listModels(token) {
+    const data = await fetchAvailableModels(token);
+    if (!data || !data.models) {
+        return { object: 'list', data: [], has_more: false, first_id: null, last_id: null };
+    }
+
+    const created = Math.floor(Date.now() / 1000);
+    const modelList = readSupportedEntries(data)
         .filter(([modelId]) => !isOldGemini(modelId) && !isDisabledPlaceholder(modelId))
-        .map(([modelId, modelData]) => ({
-            id: modelId,
-            object: 'model',
-            created: Math.floor(Date.now() / 1000),
-            owned_by: 'anthropic',
-            description: modelData.displayName || modelId
-        }));
+        .sort(([a], [b]) => compareModelIds(a, b))
+        .map(([modelId, modelData]) => toModelEntry(modelId, modelData, created));
 
     return {
         object: 'list',
-        data: modelList
+        data: modelList,
+        has_more: false,
+        first_id: modelList[0]?.id ?? null,
+        last_id: modelList[modelList.length - 1]?.id ?? null
     };
+}
+
+/**
+ * One model in the same format as a /v1/models entry (GET /v1/models/:id).
+ * Finds any supported id the backend reports, including ones hidden from the
+ * listing (old Gemini generations), so a client that already has one
+ * configured still gets its limits; placeholders for models the account
+ * can't use are not found.
+ *
+ * @param {string} token - OAuth access token
+ * @param {string} modelId
+ * @returns {Promise<Object|null>} The model, or null if the backend doesn't offer it
+ */
+export async function retrieveModel(token, modelId) {
+    const data = await fetchAvailableModels(token);
+    if (!data || !data.models) return null;
+    const found = readSupportedEntries(data).find(([id]) => id === modelId);
+    if (!found || isDisabledPlaceholder(modelId) || found[1]?.disabled === true) return null;
+    return toModelEntry(found[0], found[1], Math.floor(Date.now() / 1000));
 }
 
 /**
@@ -132,17 +227,17 @@ export async function fetchAvailableModels(token, projectId = null) {
                 const errorText = await response.text();
                 logger.warn(`[CloudCode] fetchAvailableModels error at ${endpoint}: ${response.status}`);
                 // Detect permanent ToS ban — no point trying other endpoints
-                if (response.status === 403) {
-                    const lower = (errorText || '').toLowerCase();
-                    if (lower.includes('has been disabled') && lower.includes('violation of terms of service')) {
-                        throw new Error(`ACCOUNT_BANNED: ${errorText}`);
-                    }
+                if (response.status === 403 && isAccountBanned(errorText)) {
+                    throw new Error(`ACCOUNT_BANNED: ${errorText}`);
                 }
                 continue;
             }
 
             return await response.json();
         } catch (error) {
+            // A ban is the account's own answer: pass it on (it used to be
+            // swallowed here, so the quota check never noticed a ban)
+            if (isBanError(error)) throw error;
             logger.warn(`[CloudCode] fetchAvailableModels failed at ${endpoint}:`, error.message);
         }
     }
@@ -151,15 +246,95 @@ export async function fetchAvailableModels(token, projectId = null) {
 }
 
 /**
+ * Pick the most constrained pool quota for third-party (Claude/GPT) models
+ * from mapped retrieveUserQuotaSummary groups.
+ *
+ * Compares the 5-hour and weekly windows and returns the one with the lower
+ * remainingFraction (on a 0% tie, prefers weekly since its reset unblocks the
+ * account; on a non-zero tie, prefers fiveHour). Falls back to whichever window
+ * is present if only one is reported.
+ *
+ * @param {Array<{id: string|null, name: string|null, windows: Object}>} groups
+ * @returns {{remainingFraction: number, resetTime: string|null}|null}
+ */
+function pickThirdPartyPoolQuota(groups) {
+    if (!Array.isArray(groups)) return null;
+    const group = groups.find((g) => g?.id === '3p')
+        || groups.find((g) => typeof g?.name === 'string' && /claude/i.test(g.name));
+    if (!group?.windows) return null;
+
+    const { fiveHour, weekly } = group.windows;
+    if (fiveHour && weekly) {
+        if (weekly.remainingFraction < fiveHour.remainingFraction) {
+            return { remainingFraction: weekly.remainingFraction, resetTime: weekly.resetTime ?? null };
+        }
+        if (fiveHour.remainingFraction < weekly.remainingFraction) {
+            return { remainingFraction: fiveHour.remainingFraction, resetTime: fiveHour.resetTime ?? null };
+        }
+        // Tie: if both are exhausted (0%), weekly reset is what actually unblocks requests
+        const chosen = weekly.remainingFraction === 0 ? weekly : fiveHour;
+        return { remainingFraction: chosen.remainingFraction, resetTime: chosen.resetTime ?? null };
+    }
+    if (fiveHour) {
+        return { remainingFraction: fiveHour.remainingFraction, resetTime: fiveHour.resetTime ?? null };
+    }
+    if (weekly) {
+        return { remainingFraction: weekly.remainingFraction, resetTime: weekly.resetTime ?? null };
+    }
+    return null;
+}
+
+/**
+ * Overlay third-party pool quota from retrieveUserQuotaSummary onto Claude
+ * entries in a per-model quota map.
+ *
+ * Cloud Code's fetchAvailableModels leaves per-model quotaInfo on Claude models
+ * stuck at 100% (rolling now+5h) even when the shared "Claude and GPT models"
+ * (3p) pool is depleted. Overlaying the stricter 3p pool quota keeps both the
+ * Models page and quota-aware account routing accurate without ever inflating
+ * a stricter per-model quota.
+ *
+ * @param {Object<string, {remainingFraction: number|null, resetTime: string|null}>} quotas
+ * @param {Array<{id: string|null, name: string|null, windows: Object}>} groups
+ * @returns {Object<string, {remainingFraction: number|null, resetTime: string|null}>}
+ */
+export function applyQuotaSummaryToModels(quotas, groups) {
+    if (!quotas || typeof quotas !== 'object') return quotas;
+    const pool = pickThirdPartyPoolQuota(groups);
+    if (!pool) return quotas;
+
+    const merged = { ...quotas };
+    for (const [modelId, info] of Object.entries(quotas)) {
+        if (getModelFamily(modelId) !== 'claude' || !info) continue;
+        if (info.remainingFraction === null || pool.remainingFraction < info.remainingFraction) {
+            merged[modelId] = {
+                remainingFraction: pool.remainingFraction,
+                resetTime: pool.resetTime ?? info.resetTime ?? null
+            };
+        } else if (pool.remainingFraction === 0 && info.remainingFraction === 0 && pool.resetTime) {
+            merged[modelId] = {
+                remainingFraction: 0,
+                resetTime: pool.resetTime
+            };
+        }
+    }
+    return merged;
+}
+
+/**
  * Get model quotas for an account
  * Extracts quota info (remaining fraction and reset time) for each model
  *
  * @param {string} token - OAuth access token
  * @param {string} [projectId] - Optional project ID for accurate quota info
+ * @param {Object} [deps] - Overridable fetchers (tests)
  * @returns {Promise<Object>} Map of modelId -> { remainingFraction, resetTime }
  */
-export async function getModelQuotas(token, projectId = null) {
-    const data = await fetchAvailableModels(token, projectId);
+export async function getModelQuotas(token, projectId = null, deps = {}) {
+    const fetchModels = deps.fetchAvailableModels || fetchAvailableModels;
+    const fetchSummary = deps.fetchQuotaSummary || fetchQuotaSummary;
+
+    const data = await fetchModels(token, projectId);
     if (!data || !data.models) return {};
     recordModels(data);
 
@@ -174,6 +349,18 @@ export async function getModelQuotas(token, projectId = null) {
                 remainingFraction: modelData.quotaInfo.remainingFraction ?? (modelData.quotaInfo.resetTime ? 0 : null),
                 resetTime: modelData.quotaInfo.resetTime ?? null
             };
+        }
+    }
+
+    // fetchAvailableModels often reports Claude models at 100% even when the shared
+    // 3p (Claude/GPT) pool is depleted; overlay retrieveUserQuotaSummary when available.
+    const hasClaudeModel = Object.keys(quotas).some((modelId) => getModelFamily(modelId) === 'claude');
+    if (projectId && hasClaudeModel) {
+        try {
+            const summary = await fetchSummary(token, projectId);
+            return applyQuotaSummaryToModels(quotas, mapQuotaSummary(summary));
+        } catch (error) {
+            logger.debug(`[CloudCode] Could not overlay quota summary onto Claude models: ${error.message}`);
         }
     }
 
@@ -235,11 +422,8 @@ export async function getSubscriptionTier(token) {
                 const errorText = await response.text().catch(() => '');
                 logger.warn(`[CloudCode] loadCodeAssist error at ${endpoint}: ${response.status}`);
                 // Detect permanent ToS ban — no point trying other endpoints
-                if (response.status === 403) {
-                    const lower = (errorText || '').toLowerCase();
-                    if (lower.includes('has been disabled') && lower.includes('violation of terms of service')) {
-                        throw new Error(`ACCOUNT_BANNED: ${errorText}`);
-                    }
+                if (response.status === 403 && isAccountBanned(errorText)) {
+                    throw new Error(`ACCOUNT_BANNED: ${errorText}`);
                 }
                 continue;
             }
@@ -299,6 +483,8 @@ export async function getSubscriptionTier(token) {
 
             return { tier, projectId };
         } catch (error) {
+            // Pass a ban on instead of falling back to the default tier
+            if (isBanError(error)) throw error;
             logger.warn(`[CloudCode] loadCodeAssist failed at ${endpoint}:`, error.message);
         }
     }
