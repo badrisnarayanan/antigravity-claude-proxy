@@ -10,6 +10,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { sendMessage, sendMessageStream, listModels, retrieveModel, getModelQuotas, isValidModel, getAvailableModelIds } from './cloudcode/index.js';
 import { resolveModelAlias } from './cloudcode/model-resolver.js';
+import { addModelEffortAliases, resolveModelEffort } from './cloudcode/model-effort.js';
 import { createAccountQuotaReporter } from './cloudcode/quota-summary.js';
 import { createFreshCache } from './utils/fresh-cache.js';
 import { mountWebUI } from './webui/index.js';
@@ -796,7 +797,7 @@ app.get('/v1/models', async (req, res) => {
         }
         const token = await accountManager.getTokenForAccount(account);
         const models = await listModels(token);
-        res.json(models);
+        res.json(addModelEffortAliases(models));
     } catch (error) {
         logger.error('[API] Error listing models:', error);
         res.status(error.anthropic?.statusCode || 500).json({
@@ -913,7 +914,7 @@ app.post('/v1/messages/count_tokens', (req, res) => {
  * and make sure an account can serve it.
  * @returns {Promise<string>} The model id to request
  */
-async function resolvePoolModel(model, { tools, tool_choice }) {
+async function resolvePoolModel(model, { tools, tool_choice, effort }) {
     let requestedModel = model;
     const { account: validationAccount } = accountManager.selectAccount();
     let validationToken = null;
@@ -925,14 +926,22 @@ async function resolvePoolModel(model, { tools, tool_choice }) {
         availableModels = await getAvailableModelIds(validationToken, validationProjectId);
     }
 
-    // Resolve client aliases (claude-sonnet-5, claude-opus-5-5[1m], ...) and
-    // retired ids against the models the account offers right now, falling
-    // back to the static table only when the live list is unavailable.
-    const resolved = resolveModelAlias(requestedModel, availableModels, BUILTIN_MODEL_MAPPINGS);
-    if (resolved.model !== requestedModel) {
-        const how = resolved.source === 'live' ? 'live catalog' : resolved.source === 'static' ? 'built-in table' : 'exact';
-        logger.info(`[Server] Resolved model ${requestedModel} -> ${resolved.model} (${how})`);
-        requestedModel = resolved.model;
+    // Resolve effort within the requested family before generic alias fallback.
+    const effortModel = resolveModelEffort(requestedModel, effort,
+        id => availableModels?.has(id) || accountManager.anyAccountOffers(id));
+    if (effortModel !== requestedModel) {
+        logger.info(`[Server] Resolved effort model ${requestedModel} -> ${effortModel}`);
+        requestedModel = effortModel;
+    } else {
+        // Resolve client aliases (claude-sonnet-5, claude-opus-5-5[1m], ...) and
+        // retired ids against the models the account offers right now, falling
+        // back to the static table only when the live list is unavailable.
+        const resolved = resolveModelAlias(requestedModel, availableModels, BUILTIN_MODEL_MAPPINGS);
+        if (resolved.model !== requestedModel) {
+            const how = resolved.source === 'live' ? 'live catalog' : resolved.source === 'static' ? 'built-in table' : 'exact';
+            logger.info(`[Server] Resolved model ${requestedModel} -> ${resolved.model} (${how})`);
+            requestedModel = resolved.model;
+        }
     }
 
     // Google Search grounding only works on Gemini models: a request that
@@ -1010,7 +1019,7 @@ app.post('/v1/messages', async (req, res) => {
 
         const modelId = backend === 'agy'
             ? requestedModel
-            : await resolvePoolModel(requestedModel, { tools, tool_choice });
+            : await resolvePoolModel(requestedModel, { tools, tool_choice, effort: output_config?.effort });
 
         if (!messages || !Array.isArray(messages)) {
             return res.status(400).json({
