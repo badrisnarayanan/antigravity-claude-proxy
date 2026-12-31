@@ -38,6 +38,7 @@ const tests = [
     { name: 'Web Search Grounding', file: 'test-web-search.cjs' },
     { name: 'Non-Streaming Stop Reason', file: 'test-non-streaming-stop-reason.cjs' },
     { name: 'Tool Result Errors (#439)', file: 'test-tool-result-error.cjs' },
+    { name: 'Function Response Tool Name', file: 'test-function-response-name.cjs' },
     { name: 'SSE Last Line (#440)', file: 'test-sse-last-line.cjs' },
     { name: 'Content Filter Refusal (#441)', file: 'test-filter-refusal.cjs' },
     { name: 'Identity Scrubbing', file: 'test-identity-scrub.cjs' },
