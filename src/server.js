@@ -423,6 +423,11 @@ app.get('/health', async (req, res) => {
                     };
                 }
 
+                // A disabled account is left alone: no token refresh, no quota call
+                if (account.enabled === false) {
+                    return { ...baseInfo, status: 'disabled', models: {} };
+                }
+
                 // Quotas cost Google calls, so a monitor probing /health reuses them (#435)
                 const quotaResult = await healthQuotas.get(account.email, () => loadHealthQuotas(account), { refresh: forceRefresh });
                 if (quotaResult.error !== undefined) {
@@ -521,6 +526,11 @@ app.get('/account-limits', async (req, res) => {
                     };
                 }
 
+                // A disabled account is left alone: no token refresh, no quota call
+                if (account.enabled === false) {
+                    return { email: account.email, status: 'disabled', models: {} };
+                }
+
                 const r = await refreshAccountQuota(accountManager, account);
                 if (r.status === 'ok') {
                     return {
@@ -592,6 +602,8 @@ app.get('/account-limits', async (req, res) => {
                 let accStatus;
                 if (acc.isInvalid) {
                     accStatus = 'invalid';
+                } else if (accLimit?.status === 'disabled') {
+                    accStatus = 'disabled';
                 } else if (accLimit?.status === 'error') {
                     accStatus = 'error';
                 } else {

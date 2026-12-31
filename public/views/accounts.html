@@ -258,12 +258,13 @@
                                 <div class="w-2 h-2 rounded-full flex-shrink-0"
                                      :class="acc.status === 'ok' ?
                                              'bg-neon-green shadow-[0_0_8px_rgba(34,197,94,0.6)] animate-pulse' :
+                                             acc.status === 'disabled' ? 'bg-gray-600' :
                                              (acc.status === 'banned' ? 
                                               'bg-red-800 shadow-[0_0_8px_rgba(153,27,27,0.6)]' :
                                               'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.6)]')">
                                 </div>
                                 <span class="text-xs font-mono font-semibold"
-                                      :class="acc.status === 'ok' ? 'text-neon-green' : (acc.status === 'banned' ? 'text-red-800' : 'text-red-400')"
+                                      :class="acc.status === 'ok' ? 'text-neon-green' : acc.status === 'disabled' ? 'text-gray-500' : (acc.status === 'banned' ? 'text-red-800' : 'text-red-400')"
                                       x-text="acc.status.toUpperCase()">
                                 </span>
                                 <p x-show="acc.status === 'banned'" 
